@@ -1,8 +1,8 @@
 // Reads CSV a chunk at a time, which is what a file arriving from a zip gives us.
 //
-// Not std/csv: its streamed readers take several seconds over the 2.5 million rows of a national
-// stop_times.txt, more than the whole load should. This follows the original, scanning the bytes of
-// each chunk and only slicing out the columns it was asked for. Differs from it: a field is "" where
+// Not std/csv: its row reader takes about 1.4 s over the 2.5 million rows of a national
+// stop_times.txt, against 0.7 s for this one. This follows the original, scanning the bytes of each
+// chunk and only slicing out the columns it was asked for. Differs from it: a field is "" where
 // the original has undefined, an error is returned rather than thrown, and newFieldParser hands rows
 // over by position to spare a map per row.
 

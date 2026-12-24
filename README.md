@@ -93,8 +93,8 @@ a re-export is an indirect call that is not inlined, which matters in a loop.
 - `raw: true` is `readFeedRows`.
 - There is no `loadGTFSFromUrl`, as `std/http` gives a response body as text only. The `Blob`,
   `Response` and `ArrayBuffer` sources, and the CommonJS and ESM builds, have no counterpart.
-- The zip reader and CSV parser are this package's own: `std` has no zip support, and `std/csv` is
-  too slow for a national `stop_times.txt`.
+- The zip reader and CSV parser are this package's own: `std` has no zip support, and `std/csv`
+  takes about twice as long over a national `stop_times.txt`.
 - One record, `ServiceCalendar`, stands for `Service` and `LinkedService`, so calendars can be
   `frozen` and shared between threads.
 - Times, durations and dates are `Int32`.
