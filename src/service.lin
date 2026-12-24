@@ -4,8 +4,8 @@
 // that must all run, which keeps it plain data that can be `frozen` and shared between threads. Its
 // `key` is equal for calendars that run on the same days, and stands in for object identity.
 
-import { map, for, every, concat } from "std/iter"
-import { entries } from "std/object"
+import { map, every, concat } from "std/iter"
+import { entries, fromEntries } from "std/object"
 import { join } from "std/string"
 import { DateIndex, DateNumber, DayOfWeek } from "./gtfs"
 import { addDays } from "./date-util"
@@ -28,11 +28,11 @@ export type LinkedService = ServiceCalendar
 
 val patternKey = (pattern: CalendarPattern): String =>
   val week = pattern["days"].map(day => if day then "1" else "0").join("")
-  val exceptions = entries(pattern["dates"]).map(entry => "${entry[0]}=${entry[1]}").join(",")
+  val exceptions = entries(pattern["dates"]).map(([date, runs]) => "${date}=${runs}").join(",")
   return "${pattern["startDate"]}-${pattern["endDate"]}:${week}:${exceptions}"
 
 val calendarOf = (patterns: CalendarPattern[]): ServiceCalendar => {
-  "key": patterns.map(pattern => patternKey(pattern)).join("&"),
+  "key": patterns.map(patternKey).join("&"),
   "patterns": patterns
 }
 
@@ -50,16 +50,13 @@ val patternRunsOn = (pattern: CalendarPattern, date: DateNumber, dow: DayOfWeek)
 export val runsOn = (service: ServiceCalendar, date: DateNumber, dow: DayOfWeek): Boolean =>
   service["patterns"].every(pattern => patternRunsOn(pattern, date, dow))
 
-val patternDayEarlier = (pattern: CalendarPattern): CalendarPattern =>
-  var dates: DateIndex = {}
-  entries(pattern["dates"]).for(entry => dates[addDays(entry[0], -1)] = entry[1])
-  return {
-    "startDate": addDays(pattern["startDate"], -1),
-    "endDate": addDays(pattern["endDate"], -1),
-    "days": [0, 1, 2, 3, 4, 5, 6].map(day => pattern["days"][(day + 1) % 7]),
-    "dates": dates
-  }
+val patternDayEarlier = (pattern: CalendarPattern): CalendarPattern => {
+  "startDate": addDays(pattern["startDate"], -1),
+  "endDate": addDays(pattern["endDate"], -1),
+  "days": [0, 1, 2, 3, 4, 5, 6].map(day => pattern["days"][(day + 1) % 7]),
+  "dates": fromEntries(entries(pattern["dates"]).map(([date, runs]) => [addDays(date, -1), runs]))
+}
 
 // The same days told a day earlier, so "runs on the day after" can be asked as "runs on"
 export val dayEarlier = (service: ServiceCalendar): ServiceCalendar =>
-  calendarOf(service["patterns"].map(pattern => patternDayEarlier(pattern)))
+  calendarOf(service["patterns"].map(patternDayEarlier))

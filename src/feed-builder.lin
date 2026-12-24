@@ -11,7 +11,7 @@
 
 import { for, range, map } from "std/iter"
 import { push, sortBy } from "std/array"
-import { keys, values } from "std/object"
+import { entries, error, mapValues, merge } from "std/object"
 import { trim } from "std/string"
 import { tryParseFloat64, tryParseInt32, toInt32 } from "std/number"
 import { getTime } from "./time-parser"
@@ -276,15 +276,13 @@ val addAgency = (builder: FeedBuilder, row: String[]): Null =>
 // sides fill in an entry the other may already have made rather than replacing it.
 val area = (builder: FeedBuilder, areaId: String): Area =>
   val id = intern(builder, areaId)
-  val existing = builder["areas"][id]
-  if existing != null then return existing
-  val created: Area = {
+  val entry: Area = builder["areas"][id] ?? {
     "id": id,
     "name": null,
     "stops": []
   }
-  builder["areas"][id] = created
-  return created
+  builder["areas"][id] = entry
+  return entry
 
 val addArea = (builder: FeedBuilder, row: String[]): Null =>
   val entry = area(builder, row[0])
@@ -334,21 +332,17 @@ export val add = (builder: FeedBuilder, entity: EntityType, row: Row): Null =>
 
 // Each line in sequence order, with the sequence numbers dropped once they have done their job.
 val shapeLines = (builder: FeedBuilder): ShapeIndex =>
-  var shapes: ShapeIndex = {}
-  keys(builder["shapePoints"]).for(id =>
-    val points = builder["shapePoints"][id] ?? []
-    shapes[id] = points.sortBy(entry => entry["sequence"]).map(entry => entry["point"])
+  builder["shapePoints"].mapValues(points =>
+    points.sortBy(entry => entry["sequence"]).map(entry => entry["point"])
   )
-  return shapes
 
 // Give every trip its calendar and its stop times, and return the feed.
 export val build = (builder: FeedBuilder): GTFSFeed | Error =>
   val message = builder["error"]
-  if message != null then return { "type": "error", "message": message }
+  if message != null then return error(message)
 
-  var services: { String: ServiceCalendar } = {}
-  values(builder["calendars"]).for(c =>
-    services[c["serviceId"]] = newService(
+  val services = builder["calendars"].mapValues(c =>
+    newService(
       c["startDate"],
       c["endDate"],
       c["days"],
@@ -360,10 +354,12 @@ export val build = (builder: FeedBuilder): GTFSFeed | Error =>
   // which is both legal and common. Those services have no row to build from, so they are built
   // from their dates: no days of the week, and a range nothing falls inside, which leaves the
   // dates themselves as the only thing that can make runsOn true.
-  keys(builder["dates"]).for(serviceId =>
-    if services[serviceId] == null then
-      services[serviceId] = newService(0, 0, NO_DAYS, builder["dates"][serviceId] ?? {})
-  )
+  builder["dates"]
+    .entries()
+    .for(([serviceId, dates]) =>
+      if services[serviceId] == null then
+        services[serviceId] = newService(0, 0, NO_DAYS, dates)
+    )
 
   builder["trips"].for(trip =>
     trip["stopTimes"] = builder["stopTimes"][trip["tripId"]] ?? []
@@ -375,7 +371,6 @@ export val build = (builder: FeedBuilder): GTFSFeed | Error =>
   // the trips a coupling makes are only made when the timetable is, but their shapes are made here,
   // so that every shape a trip names is in the feed however it is read
   val linked = linkShapes(builder["trips"], builder["links"], shapes, builder["stops"])
-  keys(linked).for(id => shapes[id] = linked[id] ?? [])
 
   return {
     "trips": builder["trips"],
@@ -386,6 +381,6 @@ export val build = (builder: FeedBuilder): GTFSFeed | Error =>
     "routes": builder["routes"],
     "agencies": builder["agencies"],
     "areas": builder["areas"],
-    "shapes": shapes,
+    "shapes": merge(shapes, linked),
     "feedInfo": builder["feedInfo"]
   }
