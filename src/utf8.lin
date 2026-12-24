@@ -1,0 +1,88 @@
+// Decodes UTF-8 that arrives in chunks, as a JavaScript TextDecoder does: a character split across
+// two chunks is held over, a leading byte order mark is dropped and a byte that is not UTF-8 reads
+// as U+FFFD.
+
+import { length } from "std/array"
+import { for } from "std/iter"
+import { slice } from "std/bytes"
+import { fromUtf8, fromCodePoints, substringBytes, startsWith, lengthBytes, join } from "std/string"
+import { push } from "std/array"
+
+val REPLACEMENT = 65533
+
+export type Utf8Decoder = { "pending": UInt8[], "started": Boolean }
+
+export val newUtf8Decoder = (): Utf8Decoder =>
+  { "pending": [], "started": false }
+
+// The number of bytes of the sequence a leading byte starts, 1 for a byte that starts none
+val sequenceLength = (byte: UInt8): Int32 =>
+  if byte >= 240 then
+    4
+  else if byte >= 224 then
+    3
+  else if byte >= 192 then
+    2
+  else
+    1
+
+val isContinuation = (byte: UInt8): Boolean =>
+  byte >= 128 && byte < 192
+
+// The end of the last whole sequence in the bytes
+val wholeSequences = (bytes: UInt8[], i: Int32): Int32 =>
+  val n = length(bytes)
+  if i < 0 || n - i > 3 then return n
+  return if isContinuation(bytes[i]) then
+    wholeSequences(bytes, i - 1)
+  else if i + sequenceLength(bytes[i]) > n then
+    i
+  else
+    n
+
+// The number of bytes of the well formed sequence at i, or 0 where there is none
+val validLength = (bytes: UInt8[], i: Int32): Int32 =>
+  val size = sequenceLength(bytes[i])
+  if i + size > length(bytes) then return 0
+  val text = fromUtf8(slice(bytes, i, i + size))
+  return match text
+    is Error => 0
+    else => size
+
+val replaceInvalid = (bytes: UInt8[], i: Int32, from: Int32, parts: String[]): String =>
+  val n = length(bytes)
+  val size = if i < n then validLength(bytes, i) else 0
+  if size > 0 then return replaceInvalid(bytes, i + size, from, parts)
+  val valid = fromUtf8(slice(bytes, from, i))
+  match valid
+    is Error => null
+    else => parts.push(valid)
+  if i >= n then return parts.join("")
+  parts.push(fromCodePoints([REPLACEMENT]))
+  return replaceInvalid(bytes, i + 1, i + 1, parts)
+
+val toText = (bytes: UInt8[]): String =>
+  val text = fromUtf8(bytes)
+  return match text
+    is Error => replaceInvalid(bytes, 0, 0, [])
+    else => text
+
+// The text of the next chunk. Pass `final` with the last one, so that a truncated sequence at the end
+// is not held back.
+export val decode = (decoder: Utf8Decoder, chunk: UInt8[], final: Boolean): String =>
+  val pending = decoder["pending"]
+  val joined: UInt8[] = if length(pending) == 0 then chunk else withTail(pending, chunk)
+  val end = if final then length(joined) else wholeSequences(joined, length(joined) - 1)
+  decoder["pending"] = slice(joined, end, length(joined))
+  var text = toText(if end == length(joined) then joined else slice(joined, 0, end))
+  if !decoder["started"] && lengthBytes(text) > 0 then
+    decoder["started"] = true
+    val mark = fromCodePoints([65279])
+    if text.startsWith(mark) then
+      text = substringBytes(text, lengthBytes(mark), lengthBytes(text))
+  return text
+
+val withTail = (head: UInt8[], tail: UInt8[]): UInt8[] =>
+  val bytes: UInt8[] = slice(head, 0, length(head))
+  tail.for(byte => bytes.push(byte))
+  return bytes

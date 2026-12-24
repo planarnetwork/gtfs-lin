@@ -1,0 +1,117 @@
+// The rows of a feed as they were written: every file, every column, numbers aside as the file held
+// them. What a tool that rewrites a feed needs.
+//
+// Differs from the original: each row is a new map, so it can be kept as it is.
+
+import { for, filter, map } from "std/iter"
+import { push, indexOf } from "std/array"
+import { concat } from "std/iter"
+import { FEED_FILES, READ_COLUMNS, FeedFileName, RawRow, feedFileOf, toRow } from "./feed-file"
+import { newCSVParser, write, end } from "./csv-parser"
+import { toBytes } from "./source"
+import { readZip, ZipEntry, EntrySink } from "./zip-reader"
+
+// What to do with each file's rows, by file name. A file with no handler is never inflated.
+export type FeedHandlers = { String: (RawRow) => Null }
+
+export type MissingListener = (FeedFileName) => Null
+
+export type ReadFeedOptions = {
+  // Called for a file the caller asked for that the feed does not have. The default is to ignore it,
+  // because most feeds are missing most files.
+  "onMissing": MissingListener | Null,
+  // Columns to read from a file beyond the ones it is known to carry, kept on the row as the text
+  // the file held
+  "extraColumns": { String: String[] } | Null
+}
+
+val toName = (file: FeedFileName): String => file
+val FEED_FILE_NAMES: String[] = FEED_FILES.map(file => toName(file))
+
+type Read = { "handlers": FeedHandlers, "options": ReadFeedOptions, "seen": { String: Boolean }, "error": Error | Null }
+
+val note = (read: Read, result: Null | Error): Null =>
+  if result is Error && read["error"] == null then read["error"] = result
+
+val open = (read: Read, entry: ZipEntry): EntrySink | Null =>
+  val file = feedFileOf(entry["name"])
+  if file == null then return null
+  val name = toName(file)
+  val handler = read["handlers"][name]
+  if handler == null then return null
+  read["seen"][name] = true
+
+  val extraColumns = read["options"]["extraColumns"]
+  val asked: String[] = if extraColumns == null then [] else extraColumns[name] ?? []
+  val extra = asked.filter(column => READ_COLUMNS[file].indexOf(column) < 0)
+  val columns: String[] = concat(READ_COLUMNS[file], extra)
+  val parser = newCSVParser(columns, row =>
+    val typed = toRow(file, row)
+    extra.for(column =>
+      val value = row[column]
+      if value != null then typed[column] = value
+    )
+    handler(typed)
+  )
+
+  return (text: String, final: Boolean): Null =>
+    note(read, write(parser, text))
+    if final then note(read, end(parser))
+
+val readEntries = (zip: UInt8[], handlers: FeedHandlers, options: ReadFeedOptions): Null | Error =>
+  val read: Read = {
+    "handlers": handlers,
+    "options": options,
+    "seen": {},
+    "error": null
+  }
+  val result = readZip(zip, entry => open(read, entry))
+  if result is Error then return result
+  val error = read["error"]
+  if error != null then return error
+  val onMissing = options["onMissing"]
+  if onMissing != null then
+    FEED_FILES.for(file =>
+      val name = toName(file)
+      if handlers[name] != null && read["seen"][name] == null then
+        onMissing(file)
+    )
+  return null
+
+val readFrom = (zip: UInt8[] | Error, handlers: FeedHandlers, options: ReadFeedOptions): Null | Error =>
+  match zip
+    is Error => zip
+    else => readEntries(zip, handlers, options)
+
+// Read a feed, calling back once per row. Only the files with a handler are decompressed.
+export val readFeed = (source: String, handlers: FeedHandlers, options: ReadFeedOptions = {}): Null | Error =>
+  readFrom(toBytes(source), handlers, options)
+
+export val readFeed = (source: UInt8[], handlers: FeedHandlers, options: ReadFeedOptions = {}): Null | Error =>
+  readEntries(source, handlers, options)
+
+export val readFeed = (source: Stream<UInt8[]>, handlers: FeedHandlers, options: ReadFeedOptions = {}): Null | Error =>
+  readFrom(toBytes(source), handlers, options)
+
+val collectRows = (zip: UInt8[] | Error, files: String[]): { String: RawRow[] } | Error =>
+  var rows: { String: RawRow[] } = {}
+  var handlers: FeedHandlers = {}
+  files.for(file =>
+    val collected: RawRow[] = []
+    rows[file] = collected
+    handlers[file] = (row: RawRow): Null => collected.push(row)
+  )
+  val result = readFrom(zip, handlers, {})
+  return match result
+    is Error => result
+    else => rows
+
+// Every row of every file asked for, in memory. A file the feed does not have has no rows.
+export val readFeedRows = (source: String, files: String[] = FEED_FILE_NAMES): { String: RawRow[] } | Error =>
+  collectRows(toBytes(source), files)
+
+export val readFeedRows = (source: UInt8[], files: String[] = FEED_FILE_NAMES): { String: RawRow[] } | Error =>
+  collectRows(source, files)
+
+export val readFeedRows = (source: Stream<UInt8[]>, files: String[] = FEED_FILE_NAMES): { String: RawRow[] } | Error =>
+  collectRows(toBytes(source), files)

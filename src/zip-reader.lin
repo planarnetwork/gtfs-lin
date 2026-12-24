@@ -1,0 +1,194 @@
+// Reads a zip, handing each entry's text to whoever wants it.
+//
+// Differs from the original: std has no zip support, so the entries are found through the central
+// directory (zip64 included) and only the deflated data is left to std/compress, so a zip that has
+// lost its directory to truncation is refused. Deflated data is inflated a block at a time, so that a
+// large file is parsed without being held whole.
+
+import { for, range, map, count, take } from "std/iter"
+import { length, push, sortBy } from "std/array"
+import { slice, u16FromLe, u32FromLe, u64FromLe } from "std/bytes"
+import { inflate } from "std/compress"
+import { toInt32, toInt64 } from "std/number"
+import { decode, newUtf8Decoder } from "./utf8"
+
+// An entry of the zip, offered before any of it has been decompressed.
+export type ZipEntry = {
+  // The name the zip gives it, directories and all
+  "name": String,
+  // Uncompressed size
+  "originalSize": Int64,
+  "compressedSize": Int64
+}
+
+// Receives the text of one entry as it decompresses, and `true` with the last of it.
+export type EntrySink = (String, Boolean) => Null
+
+export type BytesListener = (Int64) => Null
+export type EntryListener = (ZipEntry, Int64) => Null
+
+export type ReadZipOptions = {
+  // Called as the zip's own bytes are consumed
+  "onBytes": BytesListener | Null,
+  // Called as an entry decompresses
+  "onEntryBytes": EntryListener | Null
+}
+
+val STORED = 0
+val DEFLATED = 8
+val BLOCK = 65536
+val END_OF_DIRECTORY = 101010256
+val ZIP64_END_LOCATOR = 117853008
+val ZIP64_END = 101075792
+val DIRECTORY_ENTRY = 33639248
+val LOCAL_HEADER = 67324752
+val FULL32 = 4294967295
+val FULL16 = 65535
+
+type Located = {
+  "entry": ZipEntry,
+  "method": Int32,
+  // offset of the local header
+  "header": Int64
+}
+
+val u16 = (zip: UInt8[], at: Int64): Int64 =>
+  u16FromLe(zip, toInt32(at))
+
+val u32 = (zip: UInt8[], at: Int64): Int64 =>
+  u32FromLe(zip, toInt32(at))
+
+val u64 = (zip: UInt8[], at: Int64): Int64 =>
+  toInt64(u64FromLe(zip, toInt32(at)))
+
+val isAt = (zip: UInt8[], at: Int64, signature: Int64): Boolean =>
+  at >= 0 && at + 4 <= length(zip) && u32(zip, at) == signature
+
+// The end of central directory record, searched for from the end past any zip comment
+val endOfDirectory = (zip: UInt8[], at: Int64): Int64 | Null =>
+  if at < 0 || at < length(zip) - 65557 then return null
+  return if isAt(zip, at, END_OF_DIRECTORY) then at else endOfDirectory(zip, at - 1)
+
+// The number of entries and where the directory starts
+val directory = (zip: UInt8[]): [Int64, Int64] | Null =>
+  val end = endOfDirectory(zip, length(zip) - 22)
+  if end == null then return null
+  val entries = u16(zip, end + 10)
+  val start = u32(zip, end + 16)
+  if isAt(zip, end - 20, ZIP64_END_LOCATOR) then
+    val record = u64(zip, end - 12)
+    if isAt(zip, record, ZIP64_END) then
+      return [
+        u64(zip, record + 32),
+        u64(zip, record + 48)
+      ]
+  return [entries, start]
+
+// Where the zip64 extra field of a directory entry starts, within the extra fields ending at `end`
+val zip64Field = (zip: UInt8[], at: Int64, end: Int64): Int64 | Null =>
+  if at + 4 > end then return null
+  return if u16(zip, at) == 1 then
+    at + 4
+  else
+    zip64Field(zip, at + 4 + u16(zip, at + 2), end)
+
+val name = (zip: UInt8[], from: Int64, size: Int64): String =>
+  decode(newUtf8Decoder(), slice(zip, toInt32(from), toInt32(from + size)), true)
+
+val readDirectory = (zip: UInt8[], at: Int64, remaining: Int64, found: Located[]): Located[] | Error =>
+  if remaining == 0 then return found
+  if !isAt(zip, at, DIRECTORY_ENTRY) then
+    return { "type": "error", "message": "invalid zip data" }
+  val method = toInt32(u16(zip, at + 10))
+  var compressed = u32(zip, at + 20)
+  var original = u32(zip, at + 24)
+  val nameLength = u16(zip, at + 28)
+  val extraLength = u16(zip, at + 30)
+  val commentLength = u16(zip, at + 32)
+  var header = u32(zip, at + 42)
+  val extra = at + 46 + nameLength
+  var field = zip64Field(zip, extra, extra + extraLength) ?? 0
+  // the zip64 field holds, in this order, only those values too large for the entry itself
+  if field > 0 && original == FULL32 then
+    original = u64(zip, field)
+    field = field + 8
+  if field > 0 && compressed == FULL32 then
+    compressed = u64(zip, field)
+    field = field + 8
+  if field > 0 && header == FULL32 then
+    header = u64(zip, field)
+  found.push({
+    "entry": {
+      "name": name(zip, at + 46, nameLength),
+      "originalSize": original,
+      "compressedSize": compressed
+    },
+    "method": method,
+    "header": header
+  })
+  return readDirectory(zip, extra + extraLength + commentLength, remaining - 1, found)
+
+val extract = (zip: UInt8[], located: Located, sink: EntrySink, options: ReadZipOptions): Null | Error =>
+  val header = located["header"]
+  if !isAt(zip, header, LOCAL_HEADER) then
+    return { "type": "error", "message": "invalid zip data" }
+  val start = toInt32(header + 30 + u16(zip, header + 26) + u16(zip, header + 28))
+  val size = toInt32(located["entry"]["compressedSize"])
+  if start + size > length(zip) then
+    return { "type": "error", "message": "invalid zip data" }
+  val method = located["method"]
+  if method != STORED && method != DEFLATED then
+    return { "type": "error", "message": "unknown compression type ${method}" }
+
+  val blocks = (size + BLOCK - 1) / BLOCK
+  val block = (i: Int32): UInt8[] =>
+    val from = i * BLOCK
+    val to = if from + BLOCK > size then size else from + BLOCK
+    val onBytes = options["onBytes"]
+    if onBytes != null then onBytes(start + to)
+    return slice(zip, start + from, start + to)
+
+  val decoder = newUtf8Decoder()
+  var read: Int64 = 0
+  val emit = (chunk: UInt8[]): Null =>
+    read = read + length(chunk)
+    sink(decode(decoder, chunk, false), false)
+    val onEntryBytes = options["onEntryBytes"]
+    if onEntryBytes != null then onEntryBytes(located["entry"], read)
+
+  if method == STORED then
+    range(0, blocks).for(i => emit(block(i)))
+  else
+    val inflated = count(0)
+      .take(blocks)
+      .map(i => block(i))
+      .inflate()
+      .for(chunk => emit(chunk))
+    if inflated is Error then return inflated
+  if read != located["entry"]["originalSize"] then
+    return { "type": "error", "message": "invalid zip data" }
+  return sink(decode(decoder, [], true), true)
+
+val extractAll = (zip: UInt8[], entries: Located[], i: Int32, open: (ZipEntry) => EntrySink | Null, options: ReadZipOptions): Null | Error =>
+  if i >= length(entries) then return null
+  val sink = open(entries[i]["entry"])
+  if sink != null then
+    val result = extract(zip, entries[i], sink, options)
+    if result is Error then return result
+  return extractAll(zip, entries, i + 1, open, options)
+
+// Reads a zip, offering its entries in the order it stores them.
+//
+// `open` decides what to do with an entry before it is decompressed. Returning null skips it
+// entirely, which is worth doing: not inflating a file is the cheapest way to read it. A source that
+// does not start as a zip does has no entries.
+export val readZip = (zip: UInt8[], open: (ZipEntry) => EntrySink | Null, options: ReadZipOptions = {}): Null | Error =>
+  val listing = directory(zip)
+  if listing == null then
+    if isAt(zip, 0, LOCAL_HEADER) then
+      return { "type": "error", "message": "invalid zip data" }
+    return null
+  val entries = readDirectory(zip, listing[1], listing[0], [])
+  return match entries
+    is Error => entries
+    else => extractAll(zip, entries.sortBy(located => located["header"]), 0, open, options)

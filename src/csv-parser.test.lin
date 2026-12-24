@@ -1,0 +1,174 @@
+import { suite, test, run, expect, toBe, toBeNull } from "std/test"
+import { for, range, map } from "std/iter"
+import { length, push } from "std/array"
+import { lengthBytes, substringBytes } from "std/string"
+import { CSVParser, Row, newCSVParser, write, end } from "./csv-parser"
+
+type Parsed = { "rows": Row[], "error": String | Null }
+
+val parseChunks = (chunks: String[], columns: String[], strict: Boolean = false): Parsed =>
+  val rows: Row[] = []
+  val parser = newCSVParser(columns, row => rows.push(row), strict)
+  var error: String | Null = null
+  val note = (result: Null | Error): Null =>
+    if result is Error && error == null then error = result["message"]
+  chunks.for(chunk => note(write(parser, chunk)))
+  note(end(parser))
+  return { "rows": rows, "error": error }
+
+val parse = (text: String, columns: String[]): Row[] =>
+  parseChunks([text], columns)["rows"]
+
+// puts a chunk boundary between every pair of characters in an ASCII document
+val parseByCharacter = (text: String, columns: String[]): Row[] =>
+  val characters = range(0, lengthBytes(text)).map(i => substringBytes(text, i, i + 1))
+  return parseChunks(characters, columns)["rows"]
+
+val AB = ["a", "b"]
+val ABC = ["a", "b", "c"]
+
+val s = suite("CSVParser", [
+  test("reads rows keyed by the header", () =>
+    [
+      expect(parse("a,b\n1,2\n3,4\n", AB)).toBe([{ "a": "1", "b": "2" }, { "a": "3", "b": "4" }])
+    ]
+  ),
+
+  test("says every column the header names, wanted or not, once it has read it", () =>
+    val parser = newCSVParser(["stop_id"], _row => null)
+    write(parser, "\n\u{FEFF}stop_id,\"odd, name\",stop")
+    val before = parser["header"]
+    write(parser, "_name\ns1,x,One\n")
+    return [
+      expect(before).toBeNull(),
+      expect(parser["header"]).toBe(["stop_id", "odd, name", "stop_name"])
+    ]
+  ),
+
+  test("only takes the columns it was asked for", () =>
+    [expect(parse("a,b,c\n1,2,3\n", ["b"])).toBe([{ "b": "2" }])]
+  ),
+
+  test("leaves a column the file does not have absent", () =>
+    [expect(parse("a\n1\n", ["a", "missing"])).toBe([{ "a": "1" }])]
+  ),
+
+  test("leaves an empty field absent rather than an empty string", () =>
+    [expect(parse("a,b,c\n1,,3\n", ABC)).toBe([{ "a": "1", "c": "3" }])]
+  ),
+
+  test("leaves the columns a short row does not reach absent", () =>
+    [expect(parse("a,b,c\n1,2\n", ABC)).toBe([{ "a": "1", "b": "2" }])]
+  ),
+
+  test("does not carry a value over from the previous row", () =>
+    [
+      expect(parse("a,b\n1,2\n3\n", AB)).toBe([{ "a": "1", "b": "2" }, { "a": "3" }])
+    ]
+  ),
+
+  test("refuses a short row when strict", () =>
+    [
+      expect(parseChunks(["a,b,c\n1,2,3\n4,5\n"], ABC, true)["error"]).toBe("Row 2 has 2 fields where the header has 3")
+    ]
+  ),
+
+  test("refuses a long row when strict", () =>
+    [
+      expect(parseChunks(["a,b\n1,2,3\n"], AB, true)["error"]).toBe("Row 1 has 3 fields where the header has 2")
+    ]
+  ),
+
+  test("counts a trailing empty field when strict", () =>
+    val parsed = parseChunks(["a,b\n1,\n"], AB, true)
+    return [
+      expect(parsed["error"]).toBeNull(),
+      expect(parsed["rows"]).toBe([{ "a": "1" }])
+    ]
+  ),
+
+  test("drops the extra fields of a row longer than the header", () =>
+    [expect(parse("a,b\n1,2,3,4\n", AB)).toBe([{ "a": "1", "b": "2" }])]
+  ),
+
+  test("reads a trailing empty field", () =>
+    [expect(parse("a,b\n1,\n", AB)).toBe([{ "a": "1" }])]
+  ),
+
+  test("reads a final row the file did not terminate", () =>
+    [expect(parse("a,b\n1,2", AB)).toBe([{ "a": "1", "b": "2" }])]
+  ),
+
+  test("does not report a row for the newline at the end of the file", () =>
+    [expect(length(parse("a\n1\n", ["a"]))).toBe(1)]
+  ),
+
+  test("skips blank lines", () =>
+    [expect(parse("a\n1\n\n2\n", ["a"])).toBe([{ "a": "1" }, { "a": "2" }])]
+  ),
+
+  test("handles CRLF line endings", () =>
+    [expect(parse("a,b\r\n1,2\r\n", AB)).toBe([{ "a": "1", "b": "2" }])]
+  ),
+
+  test("rejects bare carriage return line endings rather than misreading them", () =>
+    [
+      expect(parseChunks(["a,b\r1,2\r"], AB)["error"]).toBe(
+        "CSV with bare carriage return line endings is not supported, use \\n or \\r\\n"
+      )
+    ]
+  ),
+
+  test("strips a byte order mark from the first column name", () =>
+    [expect(parse("\u{FEFF}a,b\n1,2\n", AB)).toBe([{ "a": "1", "b": "2" }])]
+  ),
+
+  test("reads a quoted field containing a comma", () =>
+    [
+      expect(parse("a,b\n\"one,two\",3\n", AB)).toBe([{ "a": "one,two", "b": "3" }])
+    ]
+  ),
+
+  test("reads a doubled quote inside a quoted field as one quote", () =>
+    [
+      expect(parse("a,b\n\"say \"\"hi\"\"\",3\n", AB)).toBe([{ "a": "say \"hi\"", "b": "3" }])
+    ]
+  ),
+
+  test("reads a quoted field containing a newline", () =>
+    [
+      expect(parse("a,b\n\"one\ntwo\",3\n", AB)).toBe([{ "a": "one\ntwo", "b": "3" }])
+    ]
+  ),
+
+  test("reads a quoted field in the last column", () =>
+    [
+      expect(parse("a,b\n1,\"two,three\"\n", AB)).toBe([{ "a": "1", "b": "two,three" }])
+    ]
+  ),
+
+  test("reads a quoted empty field as absent", () =>
+    [expect(parse("a,b\n\"\",2\n", AB)).toBe([{ "b": "2" }])]
+  ),
+
+  test("reads a quoted header column name", () =>
+    [expect(parse("\"a\",b\n1,2\n", AB)).toBe([{ "a": "1", "b": "2" }])]
+  ),
+
+  test("gives the same rows however the document is split across chunks", () =>
+    val documents = [
+      "a,b\n1,2\n3,4\n",
+      "a,b\n\"one,two\",3\n4,5\n",
+      "a,b\n\"one\ntwo\",3\n",
+      "a,b\n\"say \"\"hi\"\"\",3\n",
+      "a,b,c\r\n1,,3\r\n4,5\r\n",
+      "a,b\n1,2",
+      "a\n1\n\n2\n"
+    ]
+    return documents.map(document =>
+      expect(parseByCharacter(document, ABC)).toBe(parse(document, ABC))
+    )
+  )
+])
+
+run(s)

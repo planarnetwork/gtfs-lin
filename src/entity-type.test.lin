@@ -1,0 +1,60 @@
+import { suite, test, run, expect, toBe, toBeNull } from "std/test"
+import { indexOf, length } from "std/array"
+import { COLUMNS, entityTypeOf } from "./entity-type"
+
+val s = suite("entityTypeOf", [
+  test("names the entity each file holds", () =>
+    [
+      expect(entityTypeOf("calendar.txt")).toBe("calendar"),
+      expect(entityTypeOf("calendar_dates.txt")).toBe("calendar_date"),
+      expect(entityTypeOf("trips.txt")).toBe("trip"),
+      expect(entityTypeOf("stop_times.txt")).toBe("stop_time"),
+      expect(entityTypeOf("transfers.txt")).toBe("transfer"),
+      expect(entityTypeOf("feed_info.txt")).toBe("feed_info"),
+      expect(entityTypeOf("stops.txt")).toBe("stop"),
+      expect(entityTypeOf("routes.txt")).toBe("route"),
+      expect(entityTypeOf("agency.txt")).toBe("agency"),
+      expect(entityTypeOf("areas.txt")).toBe("area"),
+      expect(entityTypeOf("stop_areas.txt")).toBe("stop_area")
+    ]
+  ),
+
+  test("reads a feed that nests its files in a directory", () =>
+    [
+      expect(entityTypeOf("gtfs/stop_times.txt")).toBe("stop_time"),
+      expect(entityTypeOf("some/deep/path/stops.txt")).toBe("stop")
+    ]
+  ),
+
+  test("ignores the files the loader does not read", () =>
+    [
+      expect(entityTypeOf("links.txt")).toBeNull(),
+      expect(entityTypeOf("attributions.txt")).toBeNull()
+    ]
+  ),
+
+  test("reads the lines the trips run over", () =>
+    [expect(entityTypeOf("shapes.txt")).toBe("shape")]
+  ),
+
+  test("ignores directory entries", () => [expect(entityTypeOf("gtfs/")).toBeNull()]),
+
+  test("ignores the metadata a zip made on a mac carries", () =>
+    [expect(entityTypeOf("__MACOSX/._stops.txt")).toBeNull()]
+  ),
+
+  test("does not mistake a file whose name merely ends in one it reads", () =>
+    [expect(entityTypeOf("old_stops.txt")).toBeNull()]
+  ),
+
+  test("takes only the stop time columns the loader reads", () =>
+    val columns = COLUMNS["stop_time"]
+    return [
+      expect(columns.indexOf("stop_sequence")).toBe(-1),
+      expect(columns.indexOf("timepoint")).toBe(-1),
+      expect(length(columns)).toBe(6)
+    ]
+  )
+])
+
+run(s)

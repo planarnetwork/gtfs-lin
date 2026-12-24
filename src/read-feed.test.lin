@@ -1,0 +1,151 @@
+import { suite, test, run, expect, toBe, toBeNull } from "std/test"
+import { map, for } from "std/iter"
+import { push, indexOf } from "std/array"
+import { keys, entries } from "std/object"
+import { readFeed, readFeedRows, FeedHandlers } from "./read-feed"
+import { feedFileOf, FeedFileName, RawRow } from "./feed-file"
+import { zipOf } from "../test/zip-fixture"
+
+val feed = (files: { String: String }): UInt8[] =>
+  zipOf(entries(files).map(entry => [entry[0], entry[1]]))
+
+val rowsOf = (name: FeedFileName, text: String): RawRow[] =>
+  val file: String = name
+  val result = readFeedRows(feed({ [file]: text }), [name])
+  return match result
+    is Error => []
+    else => result[file] ?? []
+
+val s = suite("readFeed", [
+  test("finds a file at the root of the zip", () =>
+    [expect(feedFileOf("stops.txt")).toBe("stops.txt")]
+  ),
+
+  test("finds a file nested in a directory", () =>
+    [expect(feedFileOf("feed/gtfs/stops.txt")).toBe("stops.txt")]
+  ),
+
+  test("ignores a directory entry and a macOS shadow copy", () =>
+    [
+      expect(feedFileOf("feed/")).toBeNull(),
+      expect(feedFileOf("__MACOSX/stops.txt")).toBeNull()
+    ]
+  ),
+
+  test("ignores a file it does not read", () => [
+    expect(feedFileOf("fare_rules.txt")).toBeNull()
+  ]),
+
+  test("reads the rows of a file", () =>
+    val rows = rowsOf(
+      "stops.txt",
+      "stop_id,stop_name,stop_lat,stop_lon\n910GCLPHMJC,Clapham Junction,51.46425,-0.17036\n"
+    )
+    return [
+      expect(rows).toBe([
+        {
+          "stop_id": "910GCLPHMJC",
+          "stop_name": "Clapham Junction",
+          "stop_lon": "-0.17036",
+          "stop_lat": "51.46425"
+        }
+      ])
+    ]
+  ),
+
+  test("reads a quoted field containing a comma", () =>
+    val rows = rowsOf(
+      "trips.txt",
+      "route_id,trip_id,trip_headsign\nr1,t1,\"Inverness, Aberdeen and Fort William\"\n"
+    )
+    return [
+      expect(rows[0]["trip_headsign"]).toBe("Inverness, Aberdeen and Fort William")
+    ]
+  ),
+
+  test("reads a quoted field containing a doubled quote", () =>
+    val rows = rowsOf("stops.txt", "stop_id,stop_name\ns1,\"The \"\"Bull\"\" Inn\"\n")
+    return [expect(rows[0]["stop_name"]).toBe("The \"Bull\" Inn")]
+  ),
+
+  test("reads the numeric columns as numbers and leaves the rest as text", () =>
+    val row = rowsOf(
+      "stop_times.txt",
+      "trip_id,arrival_time,departure_time,stop_id,stop_sequence,pickup_type,drop_off_type,timepoint\nt1,10:00:00,10:01:00,s1,1,0,1,1\n"
+    )[0]
+    val one: Int64 = 1
+    val none: Int64 = 0
+    return [
+      expect(row["stop_sequence"]).toBe(one),
+      expect(row["pickup_type"]).toBe(none),
+      expect(row["arrival_time"]).toBe("10:00:00")
+    ]
+  ),
+
+  test("leaves an empty field absent rather than making it zero or empty text", () =>
+    val row = rowsOf(
+      "transfers.txt",
+      "from_stop_id,to_stop_id,transfer_type,min_transfer_time\na,b,2,\n"
+    )[0]
+    return [expect(row["min_transfer_time"]).toBeNull()]
+  ),
+
+  test("ignores a column the schema does not know", () =>
+    val row = rowsOf("agency.txt", "agency_id,agency_name,something_else\na1,Agency,ignored\n")[0]
+    return [expect(keys(row).indexOf("something_else")).toBe(-1)]
+  ),
+
+  test("reads a column the schema does not know when asked for it, as the text the file held", () =>
+    val rows: RawRow[] = []
+    val handlers: FeedHandlers = { "agency.txt": (row: RawRow): Null => rows.push(row) }
+    val extraColumns: { String: String[] } = { "agency.txt": ["something_else"] }
+    readFeed(
+      feed({ "agency.txt": "agency_id,agency_name,something_else\na1,Agency,42\n" }),
+      handlers,
+      { "extraColumns": extraColumns }
+    )
+    return [
+      expect(rows[0]["agency_id"]).toBe("a1"),
+      expect(rows[0]["something_else"]).toBe("42")
+    ]
+  ),
+
+  test("does not inflate a file with no handler", () =>
+    val seen: String[] = []
+    val handlers: FeedHandlers = { "stops.txt": (_row: RawRow): Null => seen.push("stop") }
+    readFeed(
+      feed({ "stops.txt": "stop_id\ns1\n", "trips.txt": "trip_id\nt1\n" }),
+      handlers
+    )
+    return [expect(seen).toBe(["stop"])]
+  ),
+
+  test("reports a file the caller wanted that the feed does not have", () =>
+    val missing: FeedFileName[] = []
+    val handlers: FeedHandlers = {
+      "stops.txt": (_row: RawRow): Null => null,
+      "shapes.txt": (_row: RawRow): Null => null
+    }
+    readFeed(
+      feed({ "stops.txt": "stop_id\ns1\n" }),
+      handlers,
+      { "onMissing": (file: FeedFileName): Null => missing.push(file) }
+    )
+    return [expect(missing).toBe(["shapes.txt"])]
+  ),
+
+  test("reads links.txt, which the GB feed writes and nothing else does", () =>
+    val row = rowsOf(
+      "links.txt",
+      "from_stop_id,to_stop_id,mode,duration,start_time,end_time,start_date,end_date,monday,tuesday,wednesday,thursday,friday,saturday,sunday\nTBW,TON,WALK,600,00:00:00,23:59:00,20260101,20261231,1,1,1,1,1,0,0\n"
+    )[0]
+    val duration: Int64 = 600
+    val saturday: Int64 = 0
+    return [
+      expect(row["duration"]).toBe(duration),
+      expect(row["saturday"]).toBe(saturday)
+    ]
+  )
+])
+
+run(s)

@@ -1,4 +1,18 @@
+// Returns the contents of a GTFS zip.
+//
+// Stops are returned as the feed gives them. Resolving them to the stations the algorithm plans
+// between is done when the timetable is created.
+//
+// Differs from the original: the rows as they were written are read by readFeedRows rather than by a
+// `raw` option, and there is no loadGTFSFromUrl, as std/http gives a response body as text only.
+
 import { AgencyIndex, AreaIndex, DateNumber, Interchange, RouteIndex, ShapeIndex, StopIndex, TransfersByOrigin, Trip, TripLink } from "./gtfs"
+import { COLUMNS, entityTypeOf } from "./entity-type"
+import { newFieldParser, write, end } from "./csv-parser"
+import { newFeedBuilder, addFields, build, FeedBuilder } from "./feed-builder"
+import { LoadOptions, ProgressReporter, newProgressReporter, wanted, onBytes, onEntryBytes, onBuilding } from "./progress"
+import { sizeOf, toBytes } from "./source"
+import { readZip, ZipEntry, EntrySink } from "./zip-reader"
 
 // The period the feed covers, and the version it was published as
 export type FeedInfo = { "startDate": DateNumber | Null, "endDate": DateNumber | Null, "version": String | Null }
@@ -20,3 +34,74 @@ export type GTFSFeed = {
   // feed_info.txt, which a feed does not have to provide
   "feedInfo": FeedInfo | Null
 }
+
+type Load = { "builder": FeedBuilder, "progress": ProgressReporter, "found": Int32, "error": Error | Null }
+
+val note = (load: Load, result: Null | Error): Null =>
+  if result is Error && load["error"] == null then load["error"] = result
+
+val open = (load: Load, entry: ZipEntry): EntrySink | Null =>
+  val entity = entityTypeOf(entry["name"])
+  if entity == null then return null
+  load["found"] = load["found"] + 1
+
+  val builder = load["builder"]
+  val progress = load["progress"]
+  val columns = COLUMNS[entity]
+  val parser = if wanted(progress) then
+    newFieldParser(columns, row =>
+      progress["rows"] = progress["rows"] + 1
+      addFields(builder, entity, row)
+    )
+  else
+    newFieldParser(columns, row => addFields(builder, entity, row))
+
+  return (text: String, final: Boolean): Null =>
+    note(load, write(parser, text))
+    if final then note(load, end(parser))
+
+val loadTimetable = (zip: UInt8[], size: Int64 | Null, options: LoadOptions): GTFSFeed | Error =>
+  val progress = newProgressReporter(options, size)
+  val load: Load = {
+    "builder": newFeedBuilder(),
+    "progress": progress,
+    "found": 0,
+    "error": null
+  }
+
+  val read = readZip(zip, entry => open(load, entry), {
+    "onBytes": (bytes: Int64): Null => onBytes(progress, bytes),
+    "onEntryBytes": (entry: ZipEntry, bytes: Int64): Null => onEntryBytes(progress, entry, bytes)
+  })
+  if read is Error then return read
+  val error = load["error"]
+  if error != null then return error
+
+  // something that is not a zip has no entries, so a feed that turned out to be an error page would
+  // otherwise load as an empty one
+  if load["found"] == 0 then
+    return {
+      "type": "error",
+      "message": "No GTFS files found. The source has to be a zip containing stops.txt, trips.txt, stop_times.txt and the rest; if it came from a url, check that the url really returns a feed rather than an error page."
+    }
+
+  onBuilding(progress)
+
+  return build(load["builder"])
+
+val loadFrom = (zip: UInt8[] | Error, size: Int64 | Null, options: LoadOptions): GTFSFeed | Error =>
+  match zip
+    is Error => zip
+    else => loadTimetable(zip, size, options)
+
+// Load the zip at a path.
+export val loadGTFS = (path: String, options: LoadOptions = {}): GTFSFeed | Error =>
+  loadFrom(toBytes(path), sizeOf(path), options)
+
+// Load a zip held in memory.
+export val loadGTFS = (bytes: UInt8[], options: LoadOptions = {}): GTFSFeed | Error =>
+  loadTimetable(bytes, sizeOf(bytes), options)
+
+// Load a zip from a stream of its bytes.
+export val loadGTFS = (stream: Stream<UInt8[]>, options: LoadOptions = {}): GTFSFeed | Error =>
+  loadFrom(toBytes(stream), null, options)

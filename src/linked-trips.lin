@@ -6,7 +6,6 @@
 import { for, range } from "std/iter"
 import { push, length, slice } from "std/array"
 import { cos, PI } from "std/math"
-import { toFloat64 } from "std/number"
 import { ShapeID, ShapeIndex, ShapePoint, Stop, StopID, StopIndex, StopTime, Trip, TripID, TripLink } from "./gtfs"
 import { ServiceCalendar, newLinkedService, dayEarlier } from "./service"
 

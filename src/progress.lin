@@ -1,0 +1,88 @@
+import { now } from "std/time"
+import { ZipEntry } from "./zip-reader"
+
+// How far through loading a feed we are.
+//
+// A national feed is tens of megabytes compressed and hundreds of millions of rows uncompressed, so
+// loading one is a wait worth showing. bytesTotal is the size of the zip, not of its contents, and
+// is only known when the source knows it.
+export type LoadProgress = {
+  "phase": "reading" | "building",
+  // Bytes of the zip read so far
+  "bytesRead": Int64,
+  // Bytes of the zip in total, where the source knows
+  "bytesTotal": Int64 | Null,
+  // The file being read
+  "entry": String | Null,
+  // Uncompressed bytes of that file read so far
+  "entryBytesRead": Int64,
+  // Uncompressed size of that file
+  "entryBytesTotal": Int64 | Null,
+  // Rows handed to the feed so far, across every file
+  "rows": Int64
+}
+
+export type ProgressListener = (LoadProgress) => Null
+
+export type LoadOptions = {
+  "onProgress": ProgressListener | Null,
+  // Milliseconds between reports. Defaults to 100.
+  "progressInterval": Int64 | Null
+}
+
+val DEFAULT_INTERVAL: Int64 = 100
+
+// Counts what has been read and reports it now and then.
+//
+// Rows are counted rather than reported, because a feed has millions of them and asking the clock
+// on each one would cost more than the parsing does.
+export type ProgressReporter = { "onProgress": ProgressListener | Null, "interval": Int64, "bytesTotal": Int64 | Null, "lastReport": Int64 | Null, "bytesRead": Int64, "entry": String | Null, "entryBytesRead": Int64, "entryBytesTotal": Int64 | Null, "rows": Int64 }
+
+export val newProgressReporter = (options: LoadOptions, bytesTotal: Int64 | Null): ProgressReporter => {
+  "onProgress": options["onProgress"],
+  "interval": options["progressInterval"] ?? DEFAULT_INTERVAL,
+  "bytesTotal": bytesTotal,
+  "lastReport": null,
+  "bytesRead": 0,
+  "entry": null,
+  "entryBytesRead": 0,
+  "entryBytesTotal": null,
+  "rows": 0
+}
+
+// Whether anything is listening, so the caller can skip the counting entirely
+export val wanted = (reporter: ProgressReporter): Boolean =>
+  reporter["onProgress"] != null
+
+val report = (reporter: ProgressReporter, phase: "reading" | "building", always: Boolean): Null =>
+  val onProgress = reporter["onProgress"]
+  if onProgress == null then return null
+  val time = now()
+  val last = reporter["lastReport"]
+  val recent = last != null && time - last < reporter["interval"]
+  if recent && !always then return null
+  reporter["lastReport"] = time
+  onProgress({
+    "phase": phase,
+    "bytesRead": reporter["bytesRead"],
+    "bytesTotal": reporter["bytesTotal"],
+    "entry": reporter["entry"],
+    "entryBytesRead": reporter["entryBytesRead"],
+    "entryBytesTotal": reporter["entryBytesTotal"],
+    "rows": reporter["rows"]
+  })
+
+export val onBytes = (reporter: ProgressReporter, bytesRead: Int64): Null =>
+  reporter["bytesRead"] = bytesRead
+  report(reporter, "reading", false)
+
+export val onEntryBytes = (reporter: ProgressReporter, entry: ZipEntry, bytesRead: Int64): Null =>
+  if entry["name"] != reporter["entry"] then
+    reporter["entry"] = entry["name"]
+    reporter["entryBytesTotal"] = entry["originalSize"]
+  reporter["entryBytesRead"] = bytesRead
+  report(reporter, "reading", false)
+
+// The last of it, reported whatever the clock says
+export val onBuilding = (reporter: ProgressReporter): Null =>
+  report(reporter, "building", true)

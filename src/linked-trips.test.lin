@@ -1,5 +1,5 @@
 import { expect, toBe, toBeNull, test, suite, run } from "std/test"
-import { map, filter } from "std/iter"
+import { map } from "std/iter"
 import { linkShapes, linkTrips } from "./linked-trips"
 import { ServiceCalendar, newService, runsOn } from "./service"
 import { ShapePoint, Stop, StopID, StopIndex, StopTime, Time, Trip, TripLink } from "./gtfs"

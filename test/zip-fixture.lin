@@ -1,0 +1,119 @@
+// Writes zips for the specs, as std has no zip support. The CRCs are left zero.
+
+import { for, range, map, count, take } from "std/iter"
+import { length, push } from "std/array"
+import { byteAt, lengthBytes } from "std/string"
+import { u16ToLe, u32ToLe, u64ToLe } from "std/bytes"
+import { deflate } from "std/compress"
+import { collect } from "std/stream"
+import { toUInt8, toUInt16, toUInt32, toUInt64 } from "std/number"
+
+export type ZipFile = [String, String]
+
+export type ZipOptions = { "stored": Boolean | Null, "zip64": Boolean | Null }
+
+export val utf8 = (text: String): UInt8[] =>
+  range(0, lengthBytes(text)).map(i => toUInt8(byteAt(text, i)))
+
+val compressed = (data: UInt8[]): UInt8[] =>
+  val out = count(0)
+    .take(1)
+    .map(_i => data)
+    .deflate()
+    .collect()
+  return match out
+    is Error => []
+    else => out
+
+val append = (out: UInt8[], bytes: UInt8[]): Null =>
+  bytes.for(byte => out.push(byte))
+
+val u16 = (out: UInt8[], value: Int32): Null =>
+  append(out, u16ToLe(toUInt16(value)))
+
+val u32 = (out: UInt8[], value: Int64): Null =>
+  append(out, u32ToLe(toUInt32(value)))
+
+val u64 = (out: UInt8[], value: Int64): Null =>
+  append(out, u64ToLe(toUInt64(value)))
+
+val FULL32 = 4294967295
+
+export val zipOf = (files: ZipFile[], options: ZipOptions = {}): UInt8[] =>
+  val zip64 = options["zip64"] ?? false
+  val stored = options["stored"] ?? false
+  val out: UInt8[] = []
+  val directory: UInt8[] = []
+  files.for(file =>
+    val name = utf8(file[0])
+    val data = utf8(file[1])
+    val body = if stored then data else compressed(data)
+    val method = if stored then 0 else 8
+    val header: Int64 = length(out)
+
+    u32(out, 67324752)
+    u16(out, 20)
+    u16(out, 0)
+    u16(out, method)
+    u32(out, 0)
+    u32(out, 0)
+    u32(out, length(body))
+    u32(out, length(data))
+    u16(out, length(name))
+    u16(out, 0)
+    append(out, name)
+    append(out, body)
+
+    u32(directory, 33639248)
+    u16(directory, 20)
+    u16(directory, 20)
+    u16(directory, 0)
+    u16(directory, method)
+    u32(directory, 0)
+    u32(directory, 0)
+    u32(directory, if zip64 then FULL32 else length(body))
+    u32(directory, if zip64 then FULL32 else length(data))
+    u16(directory, length(name))
+    u16(directory, if zip64 then 28 else 0)
+    u16(directory, 0)
+    u16(directory, 0)
+    u16(directory, 0)
+    u32(directory, 0)
+    u32(directory, if zip64 then FULL32 else header)
+    append(directory, name)
+    if zip64 then
+      u16(directory, 1)
+      u16(directory, 24)
+      u64(directory, length(data))
+      u64(directory, length(body))
+      u64(directory, header)
+  )
+
+  val start: Int64 = length(out)
+  append(out, directory)
+  if zip64 then
+    val record: Int64 = length(out)
+    u32(out, 101075792)
+    u64(out, 44)
+    u16(out, 45)
+    u16(out, 45)
+    u32(out, 0)
+    u32(out, 0)
+    u64(out, length(files))
+    u64(out, length(files))
+    u64(out, length(directory))
+    u64(out, start)
+    u32(out, 117853008)
+    u32(out, 0)
+    u64(out, record)
+    u32(out, 1)
+
+  u32(out, 101010256)
+  u16(out, 0)
+  u16(out, 0)
+  u16(out, if zip64 then 65535 else length(files))
+  u16(out, if zip64 then 65535 else length(files))
+  u32(out, if zip64 then FULL32 else length(directory))
+  u32(out, if zip64 then FULL32 else start)
+  u16(out, 0)
+  return out

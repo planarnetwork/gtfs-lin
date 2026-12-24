@@ -1,0 +1,152 @@
+// Writes a feed as canonical text, in the form dump.mjs writes it.
+//
+//   lin run test/compare/dump.lin <gtfs.zip> <output directory>
+
+import { args, print } from "std/io"
+import { writeLines } from "std/fs"
+import { for, map, filter } from "std/iter"
+import { push, sort } from "std/array"
+import { keys } from "std/object"
+import { join, endsWith, substringBytes, lengthBytes } from "std/string"
+import { loadGTFS } from "../../src/gtfs-loader"
+import { normalise } from "../../src/normalise"
+import { readFeedRows } from "../../src/read-feed"
+import { FEED_FILES, READ_COLUMNS } from "../../src/feed-file"
+import { CalendarPattern, ServiceCalendar } from "../../src/service"
+import { NO_END_TIME, Stop, StopTime, Transfer, Trip } from "../../src/gtfs"
+import { GTFSFeed } from "../../src/gtfs-loader"
+
+val text = (value: String | Null): String => value ?? "~"
+
+val number = (value: Float64): String =>
+  val shown = "${value}"
+  return if shown.endsWith(".0") then
+    substringBytes(shown, 0, lengthBytes(shown) - 2)
+  else
+    shown
+
+val flag = (value: Boolean): String => if value then "1" else "0"
+
+val inOrder = (ids: String[]): String[] =>
+  ids.sort((a, b) => if a < b then -1 else if a > b then 1 else 0)
+
+val pattern = (p: CalendarPattern): String =>
+  val week = p["days"].map(day => flag(day)).join("")
+  val dates = keys(p["dates"])
+    .sort((a, b) => a - b)
+    .map(date => "${date}=${flag(p["dates"][date] ?? false)}")
+    .join(",")
+  return "${p["startDate"]}-${p["endDate"]}:${week}:${dates}"
+
+val calendar = (service: ServiceCalendar): String =>
+  service["patterns"].map(p => pattern(p)).join("&")
+
+val call = (s: StopTime): String =>
+  "${s["stop"]},${s["arrivalTime"]},${s["departureTime"]},${flag(s["pickUp"])}${flag(s["dropOff"])}"
+
+val calls = (stopTimes: StopTime[]): String =>
+  stopTimes.map(s => call(s)).join(";")
+
+val trip = (t: Trip): String =>
+  "trip|${t["tripId"]}|${t["serviceId"]}|${text(t["routeId"])}|${text(t["shortName"])}|${text(t["headsign"])}|${text(t["shapeId"])}|${calendar(t["service"])}|${calls(t["stopTimes"])}"
+
+val transfer = (t: Transfer): String =>
+  val until = if t["endTime"] == NO_END_TIME then "-" else "${t["endTime"]}"
+  return "transfer|${t["origin"]}|${t["destination"]}|${t["duration"]}|${t["startTime"]}|${until}|${text(t["mode"])}"
+
+val stop = (s: Stop): String =>
+  "stop|${s["id"]}|${text(s["code"])}|${text(s["name"])}|${text(s["description"])}|${number(s["latitude"])}|${number(s["longitude"])}|${text(s["timezone"])}|${s["locationType"]}|${text(s["parentStation"])}|${text(s["platformCode"])}"
+
+val feedLines = (feed: GTFSFeed): String[] =>
+  val lines: String[] = []
+  inOrder(keys(feed["stops"])).for(id =>
+    val s = feed["stops"][id]
+    if s != null then lines.push(stop(s))
+  )
+  feed["trips"].for(t => lines.push(trip(t)))
+  keys(feed["transfers"]).for(origin =>
+    (feed["transfers"][origin] ?? []).for(t => lines.push(transfer(t)))
+  )
+  feed["links"].for(link =>
+    lines.push("link|${link["fromTripId"]}|${link["toTripId"]}|${text(link["fromStop"])}|${text(link["toStop"])}")
+  )
+  keys(feed["interchange"]).for(id => lines.push("interchange|${id}|${feed["interchange"][id]}"))
+  inOrder(keys(feed["routes"])).for(id =>
+    val r = feed["routes"][id]
+    if r != null then
+      lines.push(
+        "route|${r["id"]}|${text(r["agencyId"])}|${text(r["shortName"])}|${text(r["longName"])}|${r["type"]}|${text(r["color"])}|${text(r["textColor"])}|${text(r["url"])}|${text(r["description"])}"
+      )
+  )
+  inOrder(keys(feed["agencies"])).for(id =>
+    val a = feed["agencies"][id]
+    if a != null then
+      lines.push(
+        "agency|${a["id"]}|${text(a["name"])}|${text(a["url"])}|${text(a["timezone"])}|${text(a["lang"])}|${text(a["phone"])}|${text(a["fareUrl"])}"
+      )
+  )
+  inOrder(keys(feed["areas"])).for(id =>
+    val a = feed["areas"][id]
+    if a != null then
+      lines.push("area|${a["id"]}|${text(a["name"])}|${a["stops"].join(",")}")
+  )
+  inOrder(keys(feed["shapes"])).for(id =>
+    val points = (feed["shapes"][id] ?? [])
+      .map(p => "${number(p["latitude"])},${number(p["longitude"])}")
+      .join(";")
+    lines.push("shape|${id}|${points}")
+  )
+  val info = feed["feedInfo"]
+  if info != null then
+    lines.push("feedInfo|${info["startDate"]}|${info["endDate"]}|${text(info["version"])}")
+  return lines
+
+val normalisedLines = (feed: GTFSFeed): String[] =>
+  val lines: String[] = []
+  val input = normalise(feed)
+  match input
+    is Error => lines.push(input["message"])
+    else =>
+      input["trips"].for((t, i) =>
+        lines.push(
+          "trip|${t["tripId"]}|${t["serviceId"]}|${text(t["routeId"])}|${text(t["shortName"])}|${text(t["headsign"])}|${text(t["shapeId"])}|${calendar(t["service"])}|${calls(input["calls"][i])}"
+        )
+      )
+      input["transfers"].for(t => lines.push(transfer(t)))
+      keys(input["interchange"]).for(id => lines.push("interchange|${id}|${input["interchange"][id]}"))
+      inOrder(keys(input["stations"])).for(id => lines.push("station|${id}|${input["stations"][id]}"))
+  return lines
+
+val rawLines = (path: String): String[] =>
+  val lines: String[] = []
+  val rows = readFeedRows(path)
+  match rows
+    is Error => lines.push(rows["message"])
+    else =>
+      FEED_FILES.for(file =>
+        val name: String = file
+        (rows[name] ?? []).for(row =>
+          val fields = READ_COLUMNS[file]
+            .filter(column => row[column] != null)
+            .map(column => "${column}=${row[column]}")
+            .join("|")
+          lines.push("${name}|${fields}")
+        )
+      )
+  return lines
+
+val save = (path: String, lines: String[]): Null =>
+  val result = writeLines(path, lines)
+  if result is Error then print(result["message"])
+
+val dump = (zip: String, directory: String): Null =>
+  val feed = loadGTFS(zip)
+  match feed
+    is Error => print(feed["message"])
+    else =>
+      save("${directory}/feed.txt", feedLines(feed))
+      save("${directory}/normalise.txt", normalisedLines(feed))
+  save("${directory}/raw.txt", rawLines(zip))
+
+val arguments = args()
+dump(arguments[0], arguments[1])

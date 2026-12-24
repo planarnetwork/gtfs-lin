@@ -1,0 +1,555 @@
+import { suite, test, run, expect, toBe, toBeNull } from "std/test"
+import { for, map } from "std/iter"
+import { length, sortBy } from "std/array"
+import { keys } from "std/object"
+import { newFeedBuilder, add, build, FeedBuilder } from "./feed-builder"
+import { EntityType } from "./entity-type"
+import { Row } from "./csv-parser"
+import { GTFSFeed } from "./gtfs-loader"
+import { NO_END_TIME } from "./gtfs"
+import { runsOn } from "./service"
+import { normalise } from "./normalise"
+
+type Added = [EntityType, Row]
+
+val EMPTY: GTFSFeed = {
+  "trips": [],
+  "transfers": {},
+  "links": [],
+  "interchange": {},
+  "stops": {},
+  "routes": {},
+  "agencies": {},
+  "areas": {},
+  "shapes": {},
+  "feedInfo": null
+}
+
+val builderOf = (rows: Added[]): FeedBuilder =>
+  val builder = newFeedBuilder()
+  rows.for(row => add(builder, row[0], row[1]))
+  return builder
+
+// the empty feed where it does not build, which no expectation here holds of
+val feedOf = (rows: Added[]): GTFSFeed =>
+  val feed = build(builderOf(rows))
+  return match feed
+    is Error => EMPTY
+    else => feed
+
+val TRIP: Added = ["trip", { "trip_id": "t1", "service_id": "s1" }]
+
+val at = (stop: String, time: String): Added =>
+  [
+    "stop_time",
+    {
+      "trip_id": "t1",
+      "stop_id": stop,
+      "arrival_time": time,
+      "departure_time": time
+    }
+  ]
+
+val runs = (feed: GTFSFeed, date: Int32, dow: Int32): Boolean =>
+  runsOn(feed["trips"][0]["service"], date, dow)
+
+val calendar = (days: String[]): Added => [
+  "calendar",
+  {
+    "service_id": "s1",
+    "start_date": "20250101",
+    "end_date": "20251231",
+    "monday": days[0],
+    "tuesday": days[1],
+    "wednesday": days[2],
+    "thursday": days[3],
+    "friday": days[4],
+    "saturday": days[5],
+    "sunday": days[6]
+  }
+]
+
+val footpath = (from: String, to: String, time: String): Added =>
+  [
+    "transfer",
+    {
+      "from_stop_id": from,
+      "to_stop_id": to,
+      "min_transfer_time": time
+    }
+  ]
+
+val message = (rows: Added[]): String =>
+  val feed = build(builderOf(rows))
+  return match feed
+    is Error => feed["message"]
+    else => ""
+
+val s = suite("FeedBuilder", [
+  test("gives a trip its stop times in the order the file listed them", () =>
+    val trip = feedOf([
+      TRIP,
+      at("A", "10:00:00"),
+      at("B", "10:30:00")
+    ])["trips"][0]
+    return [
+      expect(trip["stopTimes"].map(call => call["stop"])).toBe(["A", "B"]),
+      expect(trip["stopTimes"][0]["arrivalTime"]).toBe(36000)
+    ]
+  ),
+
+  test("gives a trip with no stop times an empty list", () =>
+    [expect(length(feedOf([TRIP])["trips"][0]["stopTimes"])).toBe(0)]
+  ),
+
+  test("takes the stop times of a trip that appears after them", () =>
+    [
+      expect(length(feedOf([at("A", "10:00:00"), TRIP])["trips"][0]["stopTimes"])).toBe(1)
+    ]
+  ),
+
+  test("treats a stop time with no pick up or set down code as usable", () =>
+    val call = feedOf([TRIP, at("A", "10:00:00")])["trips"][0]["stopTimes"][0]
+    return [
+      expect(call["pickUp"]).toBe(true),
+      expect(call["dropOff"]).toBe(true)
+    ]
+  ),
+
+  test("obeys an explicit pick up or set down code", () =>
+    val feed = feedOf([
+      TRIP,
+      [
+        "stop_time",
+        {
+          "trip_id": "t1",
+          "stop_id": "A",
+          "arrival_time": "10:00:00",
+          "departure_time": "10:00:00",
+          "pickup_type": "1",
+          "drop_off_type": "0"
+        }
+      ]
+    ])
+    val call = feed["trips"][0]["stopTimes"][0]
+    return [
+      expect(call["pickUp"]).toBe(false),
+      expect(call["dropOff"]).toBe(true)
+    ]
+  ),
+
+  test("records a footpath from a stop to itself as interchange time", () =>
+    val feed = feedOf([footpath("A", "A", "300")])
+    return [
+      expect(feed["interchange"]["A"]).toBe(300),
+      expect(feed["transfers"]["A"]).toBeNull()
+    ]
+  ),
+
+  test("records a footpath between two stops as a transfer", () =>
+    val feed = feedOf([footpath("A", "B", "300")])
+    return [
+      expect((feed["transfers"]["A"] ?? []).map(t => t["destination"])).toBe(["B"]),
+      expect(feed["interchange"]["A"]).toBeNull()
+    ]
+  ),
+
+  test("treats a transfer with no minimum time as taking none", () =>
+    val feed = feedOf([
+      [
+        "transfer",
+        {
+          "from_stop_id": "A",
+          "to_stop_id": "A",
+          "transfer_type": "1"
+        }
+      ],
+      [
+        "transfer",
+        {
+          "from_stop_id": "B",
+          "to_stop_id": "C",
+          "transfer_type": "0"
+        }
+      ]
+    ])
+    return [
+      expect(feed["interchange"]["A"]).toBe(0),
+      expect((feed["transfers"]["B"] ?? []).map(t => t["duration"])).toBe([0])
+    ]
+  ),
+
+  test("refuses a transfer time it cannot read", () =>
+    [
+      expect(message([footpath("A", "B", "soon")])).toBe("Unable to read the transfer time: soon")
+    ]
+  ),
+
+  test("gives a transfer with no window one that is always open", () =>
+    val transfers = feedOf([footpath("A", "B", "300")])["transfers"]["A"] ?? []
+    return [
+      expect(transfers.map(t => t["startTime"])).toBe([0]),
+      expect(transfers.map(t => t["endTime"])).toBe([NO_END_TIME])
+    ]
+  ),
+
+  test("keeps the window of a transfer that has one", () =>
+    val feed = feedOf([
+      [
+        "transfer",
+        {
+          "from_stop_id": "A",
+          "to_stop_id": "B",
+          "min_transfer_time": "300",
+          "start_time": "06:00:00",
+          "end_time": "22:00:00"
+        }
+      ]
+    ])
+    val transfers = feed["transfers"]["A"] ?? []
+    return [
+      expect(transfers.map(t => t["startTime"])).toBe([21600]),
+      expect(transfers.map(t => t["endTime"])).toBe([79200])
+    ]
+  ),
+
+  test("maps the days of a calendar onto the days of the week", () =>
+    val feed = feedOf([calendar(["1", "0", "0", "0", "0", "0", "1"]), TRIP])
+    return [
+      expect(runs(feed, 20250105, 0)).toBe(true),
+      expect(runs(feed, 20250106, 1)).toBe(true),
+      expect(runs(feed, 20250107, 2)).toBe(false)
+    ]
+  ),
+
+  test("applies the exceptions in calendar_dates.txt", () =>
+    val feed = feedOf([
+      calendar([
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1"
+      ]),
+      [
+        "calendar_date",
+        {
+          "service_id": "s1",
+          "date": "20250106",
+          "exception_type": "2"
+        }
+      ],
+      [
+        "calendar_date",
+        {
+          "service_id": "s1",
+          "date": "20260106",
+          "exception_type": "1"
+        }
+      ],
+      TRIP
+    ])
+    return [
+      expect(runs(feed, 20250106, 1)).toBe(false),
+      expect(runs(feed, 20250107, 2)).toBe(true),
+      expect(runs(feed, 20260106, 1)).toBe(true)
+    ]
+  ),
+
+  test("builds a calendar for a service that only calendar_dates.txt mentions", () =>
+    val feed = feedOf([
+      [
+        "calendar_date",
+        {
+          "service_id": "s1",
+          "date": "20250106",
+          "exception_type": "1"
+        }
+      ],
+      [
+        "calendar_date",
+        {
+          "service_id": "s1",
+          "date": "20250108",
+          "exception_type": "1"
+        }
+      ],
+      TRIP
+    ])
+    return [
+      expect(runs(feed, 20250106, 1)).toBe(true),
+      expect(runs(feed, 20250108, 3)).toBe(true),
+      expect(runs(feed, 20250107, 2)).toBe(false)
+    ]
+  ),
+
+  test("reads the period the feed covers", () =>
+    val feed = feedOf([
+      [
+        "feed_info",
+        {
+          "feed_start_date": "20250901",
+          "feed_end_date": "20251101",
+          "feed_version": "7"
+        }
+      ]
+    ])
+    return [
+      expect(feed["feedInfo"]).toBe({ "startDate": 20250901, "endDate": 20251101, "version": "7" })
+    ]
+  ),
+
+  test("reads a stop", () =>
+    val feed = feedOf([
+      [
+        "stop",
+        {
+          "stop_id": "9100NRCH",
+          "stop_code": "NRW",
+          "stop_name": "Norwich",
+          "stop_desc": "",
+          "stop_lat": "52.627",
+          "stop_lon": "1.306",
+          "location_type": "1",
+          "platform_code": "4"
+        }
+      ]
+    ])
+    return [
+      expect(feed["stops"]["9100NRCH"]).toBe({
+        "id": "9100NRCH",
+        "code": "NRW",
+        "name": "Norwich",
+        "description": null,
+        "latitude": 52.627,
+        "longitude": 1.306,
+        "timezone": null,
+        "locationType": 1,
+        "parentStation": null,
+        "platformCode": "4"
+      })
+    ]
+  ),
+
+  test("reads a stop's timezone, not its fare zone", () =>
+    val feed = feedOf([
+      [
+        "stop",
+        {
+          "stop_id": "A",
+          "stop_lat": "1",
+          "stop_lon": "2",
+          "stop_timezone": "Europe/London",
+          "zone_id": "3"
+        }
+      ]
+    ])
+    val stop = feed["stops"]["A"]
+    return [
+      expect(if stop == null then null else stop["timezone"]).toBe("Europe/London")
+    ]
+  ),
+
+  test("defaults the location type of a stop that does not give one", () =>
+    val feed = feedOf([["stop", { "stop_id": "A", "stop_lat": "1", "stop_lon": "2" }]])
+    val stop = feed["stops"]["A"]
+    return [expect(if stop == null then null else stop["locationType"]).toBe(0)]
+  ),
+
+  test("reads a route", () =>
+    val feed = feedOf([
+      [
+        "route",
+        {
+          "route_id": "GW",
+          "agency_id": "=GW",
+          "route_short_name": "GWR",
+          "route_long_name": "Great Western Railway",
+          "route_type": "2",
+          "route_color": "0a493e",
+          "route_text_color": "ffffff",
+          "route_url": "https://www.gwr.com/",
+          "route_desc": ""
+        }
+      ]
+    ])
+    return [
+      expect(feed["routes"]["GW"]).toBe({
+        "id": "GW",
+        "agencyId": "=GW",
+        "shortName": "GWR",
+        "longName": "Great Western Railway",
+        "type": 2,
+        "color": "0a493e",
+        "textColor": "ffffff",
+        "url": "https://www.gwr.com/",
+        "description": null
+      })
+    ]
+  ),
+
+  test("keeps an agency id exactly as the feed wrote it", () =>
+    val feed = feedOf([
+      ["agency", { "agency_id": "=GW", "agency_name": "Great Western Railway" }],
+      ["route", { "route_id": "GW", "agency_id": "=GW", "route_type": "2" }]
+    ])
+    val agency = feed["agencies"]["=GW"]
+    return [
+      expect(keys(feed["agencies"])).toBe(["=GW"]),
+      expect(if agency == null then null else agency["name"]).toBe("Great Western Railway")
+    ]
+  ),
+
+  test("gives a trip its route, its headcode and its headsign", () =>
+    val trip = feedOf([
+      [
+        "trip",
+        {
+          "trip_id": "G14978_A_B",
+          "service_id": "s1",
+          "route_id": "GW",
+          "trip_short_name": "GW130700",
+          "trip_headsign": "PLYMOUTH"
+        }
+      ]
+    ])["trips"][0]
+    return [
+      expect(trip["routeId"]).toBe("GW"),
+      expect(trip["shortName"]).toBe("GW130700"),
+      expect(trip["headsign"]).toBe("PLYMOUTH")
+    ]
+  ),
+
+  test("leaves a trip's route and names null when the feed gives none", () =>
+    val trip = feedOf([TRIP])["trips"][0]
+    return [
+      expect(trip["routeId"]).toBeNull(),
+      expect(trip["shortName"]).toBeNull(),
+      expect(trip["headsign"]).toBeNull()
+    ]
+  ),
+
+  test("keeps how a transfer is made", () =>
+    val feed = feedOf([
+      [
+        "transfer",
+        {
+          "from_stop_id": "910GKNGX",
+          "to_stop_id": "910GPADTON",
+          "min_transfer_time": "900",
+          "mode": "TRANSFER|TUBE"
+        }
+      ],
+      footpath("A", "B", "300")
+    ])
+    return [
+      expect((feed["transfers"]["910GKNGX"] ?? []).map(t => t["mode"] ?? "")).toBe(["TRANSFER|TUBE"]),
+      expect((feed["transfers"]["A"] ?? []).map(t => t["mode"] ?? "")).toBe([""])
+    ]
+  ),
+
+  test("reads an area from areas.txt and stop_areas.txt together", () =>
+    val feed = feedOf([
+      ["area", { "area_id": "0032", "area_name": "LONDON ZONES 1-2" }],
+      ["stop_area", { "area_id": "0032", "stop_id": "910GEUSTON" }],
+      ["stop_area", { "area_id": "0032", "stop_id": "910GCHRX" }]
+    ])
+    return [
+      expect(feed["areas"]["0032"]).toBe({
+        "id": "0032",
+        "name": "LONDON ZONES 1-2",
+        "stops": ["910GEUSTON", "910GCHRX"]
+      })
+    ]
+  ),
+
+  test("reads an area whose stops arrive before its name", () =>
+    val feed = feedOf([
+      ["stop_area", { "area_id": "0032", "stop_id": "910GEUSTON" }],
+      ["area", { "area_id": "0032", "area_name": "LONDON ZONES 1-2" }]
+    ])
+    return [
+      expect(feed["areas"]["0032"]).toBe({ "id": "0032", "name": "LONDON ZONES 1-2", "stops": ["910GEUSTON"] })
+    ]
+  ),
+
+  test("gives an area with no stops an empty list, and one with no name no name", () =>
+    val feed = feedOf([
+      ["area", { "area_id": "0032", "area_name": "LONDON ZONES 1-2" }],
+      ["stop_area", { "area_id": "0033", "stop_id": "910GEUSTON" }]
+    ])
+    val empty = feed["areas"]["0032"]
+    val unnamed = feed["areas"]["0033"]
+    return [
+      expect(if empty == null then null else length(empty["stops"])).toBe(0),
+      expect(if unnamed == null then "" else unnamed["name"]).toBeNull()
+    ]
+  ),
+
+  test("gives a feed with none of those files empty indexes", () =>
+    [expect(feedOf([])).toBe(EMPTY)]
+  ),
+
+  test("holds the shape of the trip a coupling makes alongside the feed's own", () =>
+    val point = (shape: String, sequence: String, latitude: String): Added =>
+      [
+        "shape",
+        {
+          "shape_id": shape,
+          "shape_pt_sequence": sequence,
+          "shape_pt_lat": latitude,
+          "shape_pt_lon": "-1"
+        }
+      ]
+    val feed = feedOf([
+      ["trip", { "trip_id": "base", "service_id": "s1", "shape_id": "long" }],
+      [
+        "trip",
+        {
+          "trip_id": "portion",
+          "service_id": "s1",
+          "shape_id": "branch"
+        }
+      ],
+      ["stop", { "stop_id": "B", "stop_lat": "51.1", "stop_lon": "-1" }],
+      [
+        "transfer",
+        {
+          "from_stop_id": "B",
+          "to_stop_id": "B",
+          "from_trip_id": "base",
+          "to_trip_id": "portion",
+          "transfer_type": "4"
+        }
+      ],
+      point("long", "1", "51.0"),
+      point("long", "2", "51.1"),
+      point("long", "3", "51.2"),
+      point("branch", "1", "51.1"),
+      point("branch", "2", "51.3")
+    ])
+    val coupled = feed["shapes"]["long_branch_B_B"] ?? []
+    return [
+      expect(keys(feed["shapes"]).sortBy(id => id)).toBe(["branch", "long", "long_branch_B_B"]),
+      expect(coupled.map(p => p["latitude"])).toBe([51.0, 51.1, 51.3])
+    ]
+  ),
+
+  test("names a station by its stop_id when the feed gives no stop_code", () =>
+    val input = normalise(feedOf([
+      ["stop", { "stop_id": "A", "stop_lat": "1", "stop_lon": "2" }],
+      ["stop", { "stop_id": "B", "stop_lat": "3", "stop_lon": "4" }]
+    ]))
+    return match input
+      is Error => [expect(input["message"]).toBe("")]
+      else =>
+        [
+          expect(input["stations"]["A"]).toBe("A"),
+          expect(input["stations"]["B"]).toBe("B")
+        ]
+  )
+])
+
+run(s)

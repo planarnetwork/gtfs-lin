@@ -1,0 +1,127 @@
+import { suite, test, run, expect, toBe } from "std/test"
+import { for, range, map } from "std/iter"
+import { length, push, slice } from "std/array"
+import { join, repeat } from "std/string"
+import { readZip, ZipEntry } from "./zip-reader"
+import { zipOf, ZipFile } from "../test/zip-fixture"
+
+val readAll = (zip: UInt8[]): { String: String } | Error =>
+  var files: { String: String } = {}
+  val result = readZip(zip, entry =>
+    val name = entry["name"]
+    files[name] = ""
+    return (text: String, _final: Boolean): Null =>
+      files[name] = "${files[name] ?? ""}${text}"
+  )
+  return match result
+    is Error => result
+    else => files
+
+val FILES: ZipFile[] = [["a.txt", "one"], ["b.txt", "two"], ["c.txt", "three"]]
+val EXPECTED: { String: String } = {
+  "a.txt": "one",
+  "b.txt": "two",
+  "c.txt": "three"
+}
+
+// text whose characters straddle the blocks it is inflated in
+val LONG = repeat("é€😀", 20000)
+
+val one = (text: String): { String: String } => { "a.txt": text }
+
+val invalid = (result: { String: String } | Error): Boolean =>
+  match result
+    is Error => result["message"] == "invalid zip data"
+    else => false
+
+val s = suite("readZip", [
+  test("reads the text of each entry", () => [
+    expect(readAll(zipOf(FILES))).toBe(EXPECTED)
+  ]),
+
+  test("reads stored entries", () =>
+    [expect(readAll(zipOf(FILES, { "stored": true }))).toBe(EXPECTED)]
+  ),
+
+  test("reads a zip64 directory", () =>
+    [expect(readAll(zipOf(FILES, { "zip64": true }))).toBe(EXPECTED)]
+  ),
+
+  test("offers the entries in the order the zip stores them", () =>
+    val names: String[] = []
+    readZip(zipOf(FILES), entry =>
+      names.push(entry["name"])
+      return null
+    )
+    return [expect(names).toBe(["a.txt", "b.txt", "c.txt"])]
+  ),
+
+  test("never reads an entry that was declined", () =>
+    val read: String[] = []
+    readZip(zipOf([["wanted.txt", "yes"], ["unwanted.txt", "no"]]), entry =>
+      if entry["name"] == "unwanted.txt" then return null
+      return (text: String, final: Boolean): Null =>
+        if !final then read.push(text)
+    )
+    return [expect(read).toBe(["yes"])]
+  ),
+
+  test("tells the sink when an entry has finished", () =>
+    val finals: Boolean[] = []
+    readZip(zipOf([["a.txt", "one"]]), _entry =>
+      (_text: String, final: Boolean): Null => finals.push(final)
+    )
+    return [expect(finals[length(finals) - 1]).toBe(true)]
+  ),
+
+  test("declares the uncompressed size of an entry before reading it", () =>
+    val sizes: Int64[] = []
+    readZip(zipOf([["a.txt", repeat("a", 1000)]]), entry =>
+      sizes.push(entry["originalSize"])
+      return null
+    )
+    return [expect(sizes).toBe([1000])]
+  ),
+
+  test("holds over a multi byte character split across two blocks", () =>
+    [
+      expect(readAll(zipOf([["a.txt", LONG]], { "stored": true }))).toBe(one(LONG)),
+      expect(readAll(zipOf([["a.txt", LONG]]))).toBe(one(LONG))
+    ]
+  ),
+
+  test("reports how much of the zip has been read", () =>
+    val zip = zipOf([["a.txt", "one"]], { "stored": true })
+    val reported: Int64[] = []
+    readZip(
+      zip,
+      _entry => (_text: String, _final: Boolean): Null => null,
+      { "onBytes": (read: Int64): Null => reported.push(read) }
+    )
+    // the bytes up to the end of the entry's data: header, name and content
+    return [expect(reported).toBe([30 + 5 + 3])]
+  ),
+
+  test("reports how much of an entry has been decompressed", () =>
+    var last: Int64 = 0
+    readZip(
+      zipOf([["a.txt", repeat("a", 50000)]]),
+      _entry => (_text: String, _final: Boolean): Null => null,
+      { "onEntryBytes": (_entry: ZipEntry, read: Int64): Null => last = read }
+    )
+    return [expect(last).toBe(50000)]
+  ),
+
+  test("fails rather than returning half a file when the zip is truncated", () =>
+    val text = range(0, 40000).map(i => "${i},${(i * 7919) % 100003},x\n").join("")
+    val zip = zipOf([["a.txt", text]])
+    return [expect(invalid(readAll(slice(zip, 0, length(zip) / 2)))).toBe(true)]
+  ),
+
+  test("has no entries for a source that is not a zip", () =>
+    val nothing: { String: String } = {}
+    return [expect(readAll([60, 104, 116, 109, 108, 62])).toBe(nothing)]
+  )
+])
+
+run(s)

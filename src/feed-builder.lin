@@ -1,0 +1,391 @@
+// Assembles a feed from the rows of its files, whatever delivered them.
+//
+// Rows are taken one at a time and in the order the file gives them, because the order of a trip's
+// stop times is the order of its calls. Nothing is resolved to stations here; the feed is kept in
+// its own terms and normalised when the timetable is built.
+//
+// Differs from the original: a value that cannot be read is kept and returned by build as an Error,
+// and addFields takes a row as COLUMNS lists it. A required number the feed leaves out, NaN in the
+// original, is -1 for a route's type, 0 for a location type, and a calendar date that no day falls
+// within. A trip naming an unknown service runs on no day rather than having no calendar.
+
+import { for, range, map } from "std/iter"
+import { push, sortBy } from "std/array"
+import { keys, values } from "std/object"
+import { trim } from "std/string"
+import { tryParseFloat64, tryParseInt32, toInt32 } from "std/number"
+import { getTime } from "./time-parser"
+import { newService, ServiceCalendar } from "./service"
+import { linkShapes } from "./linked-trips"
+import { COLUMNS, EntityType } from "./entity-type"
+import { Row } from "./csv-parser"
+import { GTFSFeed, FeedInfo } from "./gtfs-loader"
+import { AgencyIndex, Area, AreaIndex, CalendarIndex, DateIndex, Interchange, NO_END_TIME, RouteIndex, ShapeIndex, ShapePoint, StopIndex, StopTime, Time, TransfersByOrigin, Trip, TripLink } from "./gtfs"
+
+type SequencedPoint = { "sequence": Float64, "point": ShapePoint }
+
+export type FeedBuilder = {
+  "trips": Trip[],
+  "transfers": TransfersByOrigin,
+  "links": TripLink[],
+  "interchange": Interchange,
+  "calendars": CalendarIndex,
+  "dates": { String: DateIndex },
+  "stops": StopIndex,
+  "routes": RouteIndex,
+  "agencies": AgencyIndex,
+  "areas": AreaIndex,
+  // Points as they arrive, with the sequence kept alongside so build can order them. GTFS does not
+  // require shapes.txt to be sorted.
+  "shapePoints": { String: SequencedPoint[] },
+  // Keyed by trip rather than stored on the trip, because stop_times.txt may arrive before trips.txt
+  "stopTimes": { String: StopTime[] },
+  // the trip of the last stop time and its calls, as a file lists a trip's calls together
+  "lastTripId": String | Null,
+  "lastStopTimes": StopTime[],
+  // One string per distinct id
+  "pool": { String: String },
+  "feedInfo": FeedInfo | Null,
+  // the first value that could not be read
+  "error": String | Null
+}
+
+val NO_DAYS = [
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false
+]
+val UNKNOWN_DATE = 2147483647
+val NOT_A_NUMBER = 0.0 / 0.0
+
+val noService = newService(0, 0, NO_DAYS, {})
+
+export val newFeedBuilder = (): FeedBuilder => {
+  "trips": [],
+  "transfers": {},
+  "links": [],
+  "interchange": {},
+  "calendars": {},
+  "dates": {},
+  "stops": {},
+  "routes": {},
+  "agencies": {},
+  "areas": {},
+  "shapePoints": {},
+  "stopTimes": {},
+  "lastTripId": null,
+  "lastStopTimes": [],
+  "pool": {},
+  "feedInfo": null,
+  "error": null
+}
+
+val intern = (builder: FeedBuilder, value: String): String =>
+  val pool = builder["pool"]
+  val existing = pool[value]
+  if existing != null then return existing
+  pool[value] = value
+  return value
+
+val optional = (value: String): String | Null =>
+  if value == "" then null else value
+
+val internOptional = (builder: FeedBuilder, value: String): String | Null =>
+  if value == "" then null else intern(builder, value)
+
+// The number a field holds, NaN where it holds none
+val toNumber = (value: String): Float64 =>
+  tryParseFloat64(trim(value)) ?? NOT_A_NUMBER
+
+val integer = (value: String, absent: Int32): Int32 =>
+  val whole = tryParseInt32(value)
+  if whole != null then return whole
+  val number = toNumber(value)
+  return if number != number then absent else toInt32(number)
+
+val fail = (builder: FeedBuilder, message: String): Null =>
+  if builder["error"] == null then builder["error"] = message
+
+val time = (builder: FeedBuilder, value: String): Time =>
+  val seconds = getTime(value)
+  return match seconds
+    is Error =>
+      fail(builder, seconds["message"])
+      0
+    else => seconds
+
+val addStopTime = (builder: FeedBuilder, row: String[]): Null =>
+  val stopTime: StopTime = {
+    "stop": intern(builder, row[3]),
+    "departureTime": time(builder, row[2]),
+    "arrivalTime": time(builder, row[1]),
+    // a feed leaves these empty for an ordinary call, so anything but an explicit code allows it
+    "pickUp": row[4] == "0" || row[4] == "",
+    "dropOff": row[5] == "0" || row[5] == ""
+  }
+  if builder["lastTripId"] != row[0] then
+    val tripId = intern(builder, row[0])
+    val calls = builder["stopTimes"][tripId] ?? []
+    builder["stopTimes"][tripId] = calls
+    builder["lastTripId"] = tripId
+    builder["lastStopTimes"] = calls
+  builder["lastStopTimes"].push(stopTime)
+
+val addTrip = (builder: FeedBuilder, row: String[]): Null =>
+  builder["trips"].push({
+    "tripId": intern(builder, row[0]),
+    "serviceId": intern(builder, row[1]),
+    "stopTimes": [],
+    "service": noService,
+    "routeId": internOptional(builder, row[2]),
+    "shortName": internOptional(builder, row[3]),
+    "headsign": internOptional(builder, row[4]),
+    "shapeId": internOptional(builder, row[5])
+  })
+
+val addLink = (builder: FeedBuilder, row: String[]): Null =>
+  if row[2] != "" && row[3] != "" then
+    builder["links"].push({
+      "fromTripId": intern(builder, row[2]),
+      "toTripId": intern(builder, row[3]),
+      "fromStop": internOptional(builder, row[0]),
+      "toStop": internOptional(builder, row[1])
+    })
+
+// A footpath from a stop back to itself is not a walk between places, it is how long changing
+// vehicles there takes.
+val addFootpath = (builder: FeedBuilder, row: String[], duration: Int32, startTime: Time, endTime: Time): Null =>
+  val origin = intern(builder, row[0])
+  val destination = intern(builder, row[1])
+  if origin == destination then
+    builder["interchange"][origin] = duration
+  else
+    val transfers = builder["transfers"][origin] ?? []
+    builder["transfers"][origin] = transfers
+    transfers.push({
+      "origin": origin,
+      "destination": destination,
+      "duration": duration,
+      "startTime": startTime,
+      "endTime": endTime,
+      "mode": internOptional(builder, row[6])
+    })
+
+// A transfer's minimum time in seconds. A feed that says something unreadable is told so, rather
+// than carrying it into journeys.
+val duration = (builder: FeedBuilder, value: String): Int32 =>
+  // min_transfer_time is optional for transfer types 0 and 1, where it means no minimum
+  if value == "" then
+    return 0
+  val seconds = toNumber(value)
+  if seconds != seconds then
+    fail(builder, "Unable to read the transfer time: ${value}")
+    return 0
+  return toInt32(seconds)
+
+val addTransfer = (builder: FeedBuilder, row: String[]): Null =>
+  val transferType = row[4]
+  // 3 forbids a change and 5 requires re-boarding, which is what happens with no row at all
+  if transferType == "3" || transferType == "5" then
+    return null
+  if transferType == "4" then return addLink(builder, row)
+  addFootpath(
+    builder,
+    row,
+    duration(builder, row[5]),
+    if row[7] != "" then time(builder, row[7]) else 0,
+    if row[8] != "" then time(builder, row[8]) else NO_END_TIME
+  )
+
+val addCalendar = (builder: FeedBuilder, row: String[]): Null =>
+  builder["calendars"][row[0]] = {
+    "serviceId": row[0],
+    "startDate": integer(row[1], UNKNOWN_DATE),
+    "endDate": integer(row[2], 0),
+    "days": [
+      row[9] == "1",
+      row[3] == "1",
+      row[4] == "1",
+      row[5] == "1",
+      row[6] == "1",
+      row[7] == "1",
+      row[8] == "1"
+    ],
+    "include": {},
+    "exclude": {}
+  }
+
+val addCalendarDate = (builder: FeedBuilder, row: String[]): Null =>
+  val dates = builder["dates"][row[0]] ?? {}
+  builder["dates"][row[0]] = dates
+  dates[integer(row[1], UNKNOWN_DATE)] = row[2] == "1"
+
+val addFeedInfo = (builder: FeedBuilder, row: String[]): Null =>
+  builder["feedInfo"] = {
+    "startDate": if row[0] == "" then null else integer(row[0], UNKNOWN_DATE),
+    "endDate": if row[1] == "" then null else integer(row[1], 0),
+    "version": optional(row[2])
+  }
+
+val addStop = (builder: FeedBuilder, row: String[]): Null =>
+  val id = intern(builder, row[0])
+  builder["stops"][id] = {
+    "id": id,
+    "code": optional(row[1]),
+    "name": optional(row[2]),
+    "description": optional(row[3]),
+    "latitude": toNumber(row[4]),
+    "longitude": toNumber(row[5]),
+    "timezone": optional(row[6]),
+    "locationType": integer(row[7], 0),
+    "parentStation": internOptional(builder, row[8]),
+    "platformCode": optional(row[9])
+  }
+
+val addRoute = (builder: FeedBuilder, row: String[]): Null =>
+  val id = intern(builder, row[0])
+  builder["routes"][id] = {
+    "id": id,
+    "agencyId": internOptional(builder, row[1]),
+    "shortName": optional(row[2]),
+    "longName": optional(row[3]),
+    "type": integer(row[4], -1),
+    "color": optional(row[5]),
+    "textColor": optional(row[6]),
+    "url": optional(row[7]),
+    "description": optional(row[8])
+  }
+
+val addAgency = (builder: FeedBuilder, row: String[]): Null =>
+  val id = intern(builder, row[0])
+  builder["agencies"][id] = {
+    "id": id,
+    "name": optional(row[1]),
+    "url": optional(row[2]),
+    "timezone": optional(row[3]),
+    "lang": optional(row[4]),
+    "phone": optional(row[5]),
+    "fareUrl": optional(row[6])
+  }
+
+// Either file may arrive first - the GB feed writes stop_areas.txt ahead of areas.txt - so both
+// sides fill in an entry the other may already have made rather than replacing it.
+val area = (builder: FeedBuilder, areaId: String): Area =>
+  val id = intern(builder, areaId)
+  val existing = builder["areas"][id]
+  if existing != null then return existing
+  val created: Area = {
+    "id": id,
+    "name": null,
+    "stops": []
+  }
+  builder["areas"][id] = created
+  return created
+
+val addArea = (builder: FeedBuilder, row: String[]): Null =>
+  val entry = area(builder, row[0])
+  entry["name"] = optional(row[1])
+
+val addStopArea = (builder: FeedBuilder, row: String[]): Null =>
+  area(builder, row[0])["stops"].push(intern(builder, row[1]))
+
+val finite = (number: Float64): Boolean =>
+  number - number == 0.0
+
+// One point of one line.
+//
+// Every field is checked, unlike the rows above, because all four of them are load bearing and none
+// of them is recoverable. Dropping the point loses one corner; keeping it loses the shape.
+val addShapePoint = (builder: FeedBuilder, row: String[]): Null =>
+  val latitude = toNumber(row[1])
+  val longitude = toNumber(row[2])
+  val sequence = toNumber(row[3])
+  if row[0] == "" || !finite(sequence) || !finite(latitude) || !finite(longitude) then
+    return null
+  val id = intern(builder, row[0])
+  val points = builder["shapePoints"][id] ?? []
+  builder["shapePoints"][id] = points
+  points.push({ "sequence": sequence, "point": { "latitude": latitude, "longitude": longitude } })
+
+// Take a row of one of the feed's files, its values in the order COLUMNS lists them, "" where the
+// file has none.
+export val addFields = (builder: FeedBuilder, entity: EntityType, row: String[]): Null =>
+  match entity
+    is "stop_time" => addStopTime(builder, row)
+    is "trip" => addTrip(builder, row)
+    is "shape" => addShapePoint(builder, row)
+    is "calendar_date" => addCalendarDate(builder, row)
+    is "calendar" => addCalendar(builder, row)
+    is "transfer" => addTransfer(builder, row)
+    is "stop" => addStop(builder, row)
+    is "feed_info" => addFeedInfo(builder, row)
+    is "route" => addRoute(builder, row)
+    is "agency" => addAgency(builder, row)
+    is "area" => addArea(builder, row)
+    is "stop_area" => addStopArea(builder, row)
+
+// Take a row of one of the feed's files.
+export val add = (builder: FeedBuilder, entity: EntityType, row: Row): Null =>
+  addFields(builder, entity, COLUMNS[entity].map(column => row[column] ?? ""))
+
+// Each line in sequence order, with the sequence numbers dropped once they have done their job.
+val shapeLines = (builder: FeedBuilder): ShapeIndex =>
+  var shapes: ShapeIndex = {}
+  keys(builder["shapePoints"]).for(id =>
+    val points = builder["shapePoints"][id] ?? []
+    shapes[id] = points.sortBy(entry => entry["sequence"]).map(entry => entry["point"])
+  )
+  return shapes
+
+// Give every trip its calendar and its stop times, and return the feed.
+export val build = (builder: FeedBuilder): GTFSFeed | Error =>
+  val message = builder["error"]
+  if message != null then return { "type": "error", "message": message }
+
+  var services: { String: ServiceCalendar } = {}
+  values(builder["calendars"]).for(c =>
+    services[c["serviceId"]] = newService(
+      c["startDate"],
+      c["endDate"],
+      c["days"],
+      builder["dates"][c["serviceId"]] ?? {}
+    )
+  )
+
+  // A feed may leave calendar.txt out altogether and say when everything runs in calendar_dates,
+  // which is both legal and common. Those services have no row to build from, so they are built
+  // from their dates: no days of the week, and a range nothing falls inside, which leaves the
+  // dates themselves as the only thing that can make runsOn true.
+  keys(builder["dates"]).for(serviceId =>
+    if services[serviceId] == null then
+      services[serviceId] = newService(0, 0, NO_DAYS, builder["dates"][serviceId] ?? {})
+  )
+
+  builder["trips"].for(trip =>
+    trip["stopTimes"] = builder["stopTimes"][trip["tripId"]] ?? []
+    trip["service"] = services[trip["serviceId"]] ?? noService
+  )
+
+  val shapes = shapeLines(builder)
+
+  // the trips a coupling makes are only made when the timetable is, but their shapes are made here,
+  // so that every shape a trip names is in the feed however it is read
+  val linked = linkShapes(builder["trips"], builder["links"], shapes, builder["stops"])
+  keys(linked).for(id => shapes[id] = linked[id] ?? [])
+
+  return {
+    "trips": builder["trips"],
+    "transfers": builder["transfers"],
+    "links": builder["links"],
+    "interchange": builder["interchange"],
+    "stops": builder["stops"],
+    "routes": builder["routes"],
+    "agencies": builder["agencies"],
+    "areas": builder["areas"],
+    "shapes": shapes,
+    "feedInfo": builder["feedInfo"]
+  }

@@ -1,0 +1,27 @@
+// Times loadGTFS and normalise over a feed.
+//
+//   LIN_LINKER=system lin build test/compare/time.lin -o time && ./time <gtfs.zip>
+
+import { args, print } from "std/io"
+import { startTimer, elapsed } from "std/time"
+import { length } from "std/array"
+import { loadGTFS } from "../../src/gtfs-loader"
+import { normalise } from "../../src/normalise"
+
+val run = (path: String): Null =>
+  val loading = startTimer()
+  val feed = loadGTFS(path)
+  match feed
+    is Error => print(feed["message"])
+    else =>
+      print("load ${elapsed(loading)} ms, ${length(feed["trips"])} trips")
+      val normalising = startTimer()
+      val input = normalise(feed)
+      match input
+        is Error => print(input["message"])
+        else =>
+          print(
+            "normalise ${elapsed(normalising)} ms, ${length(input["trips"])} trips"
+          )
+
+run(args()[0])

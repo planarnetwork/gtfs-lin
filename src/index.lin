@@ -3,6 +3,7 @@
 // A call to a function imported from here is an indirect call, so code that calls one in a hot loop
 // imports the module that declares it instead.
 
+import { map } from "std/iter"
 import { Duration as Duration0, DayOfWeek as DayOfWeek0, StopID as StopID0, Time as Time0, StopTime as StopTime0, Transfer as Transfer0, TripID as TripID0, ServiceID as ServiceID0, RouteID as RouteID0, ShapeID as ShapeID0, Trip as Trip0, TripLink as TripLink0, DateNumber as DateNumber0, DateIndex as DateIndex0, Calendar as Calendar0, CalendarIndex as CalendarIndex0, Stop as Stop0, StopIndex as StopIndex0, AgencyID as AgencyID0, AreaID as AreaID0, Route as Route0, RouteIndex as RouteIndex0, Agency as Agency0, AgencyIndex as AgencyIndex0, Area as Area0, AreaIndex as AreaIndex0, ShapePoint as ShapePoint0, ShapeIndex as ShapeIndex0, Interchange as Interchange0, TransfersByOrigin as TransfersByOrigin0, NO_END_TIME as NO_END_TIME0 } from "./gtfs"
 import { Service as Service0, LinkedService as LinkedService0, ServiceCalendar as ServiceCalendar0, newService as newService0, newLinkedService as newLinkedService0, runsOn as runsOn0, dayEarlier as dayEarlier0 } from "./service"
 import { getDateNumber as getDateNumber0, daysBetween as daysBetween0, addDays as addDays0, getDayOfWeek as getDayOfWeek0 } from "./date-util"
@@ -10,7 +11,15 @@ import { getTime as getTime0 } from "./time-parser"
 import { transferModes as transferModes0 } from "./transfer-mode"
 import { coupledTripIds as coupledTripIds0, linkShapes as linkShapes0, linkTrips as linkTrips0 } from "./linked-trips"
 import { TimetableInput as TimetableInput0, isCall as isCall0, normalise as normalise0 } from "./normalise"
-import { FeedInfo as FeedInfo0, GTFSFeed as GTFSFeed0 } from "./gtfs-loader"
+import { FeedInfo as FeedInfo0, GTFSFeed as GTFSFeed0, loadGTFS as loadGTFS0 } from "./gtfs-loader"
+import { LoadOptions as LoadOptions0, LoadProgress as LoadProgress0, ProgressListener as ProgressListener0 } from "./progress"
+import { GTFSSource as GTFSSource0, toBytes as toBytes0, sizeOf as sizeOf0 } from "./source"
+import { FeedFileName as FeedFileName0, RawValue as RawValue0, RawRow as RawRow0, FEED_FILES as FEED_FILES0, READ_COLUMNS as READ_COLUMNS0, feedFileOf as feedFileOf0, toRow as toRow0 } from "./feed-file"
+import { FeedHandlers as FeedHandlers0, ReadFeedOptions as ReadFeedOptions0, MissingListener as MissingListener0, readFeed as readFeed0, readFeedRows as readFeedRows0 } from "./read-feed"
+import { Row as Row0, CSVParser as CSVParser0, newCSVParser as newCSVParser0, newFieldParser as newFieldParser0, write as write0, end as end0 } from "./csv-parser"
+import { EntityType as EntityType0, COLUMNS as COLUMNS0, entityTypeOf as entityTypeOf0 } from "./entity-type"
+import { FeedBuilder as FeedBuilder0, newFeedBuilder as newFeedBuilder0, add as add0, addFields as addFields0, build as build0 } from "./feed-builder"
+import { ZipEntry as ZipEntry0, EntrySink as EntrySink0, ReadZipOptions as ReadZipOptions0, BytesListener as BytesListener0, EntryListener as EntryListener0, readZip as readZip0 } from "./zip-reader"
 
 export type Duration = Duration0
 export type DayOfWeek = DayOfWeek0
@@ -65,3 +74,73 @@ export val linkShapes = linkShapes0
 export val linkTrips = linkTrips0
 export val isCall = isCall0
 export val normalise = normalise0
+
+export type LoadOptions = LoadOptions0
+export type LoadProgress = LoadProgress0
+export type GTFSSource = GTFSSource0
+export type FeedFileName = FeedFileName0
+export type RawValue = RawValue0
+export type RawRow = RawRow0
+export type FeedHandlers = FeedHandlers0
+export type ReadFeedOptions = ReadFeedOptions0
+export type Row = Row0
+export type CSVParser = CSVParser0
+export type EntityType = EntityType0
+export type FeedBuilder = FeedBuilder0
+export type ZipEntry = ZipEntry0
+export type EntrySink = EntrySink0
+export type ReadZipOptions = ReadZipOptions0
+export type ProgressListener = ProgressListener0
+export type MissingListener = MissingListener0
+export type BytesListener = BytesListener0
+export type EntryListener = EntryListener0
+
+export val FEED_FILES = FEED_FILES0
+val FEED_FILE_NAMES: String[] = FEED_FILES0.map(file => file)
+export val READ_COLUMNS = READ_COLUMNS0
+export val COLUMNS = COLUMNS0
+export val feedFileOf = feedFileOf0
+export val toRow = toRow0
+export val write = write0
+export val end = end0
+export val entityTypeOf = entityTypeOf0
+export val newFeedBuilder = newFeedBuilder0
+export val add = add0
+export val addFields = addFields0
+export val build = build0
+
+export val newCSVParser = (columns: String[], onRow: (Row) => Null, strict: Boolean = false): CSVParser =>
+  newCSVParser0(columns, onRow, strict)
+export val newFieldParser = (columns: String[], onRow: (String[]) => Null, strict: Boolean = false): CSVParser =>
+  newFieldParser0(columns, onRow, strict)
+
+export val readZip = (zip: UInt8[], open: (ZipEntry) => EntrySink | Null, options: ReadZipOptions = {}): Null | Error =>
+  readZip0(zip, open, options)
+
+export val loadGTFS = (path: String, options: LoadOptions = {}): GTFSFeed | Error =>
+  loadGTFS0(path, options)
+export val loadGTFS = (bytes: UInt8[], options: LoadOptions = {}): GTFSFeed | Error =>
+  loadGTFS0(bytes, options)
+export val loadGTFS = (stream: Stream<UInt8[]>, options: LoadOptions = {}): GTFSFeed | Error =>
+  loadGTFS0(stream, options)
+
+export val readFeed = (path: String, handlers: FeedHandlers, options: ReadFeedOptions = {}): Null | Error =>
+  readFeed0(path, handlers, options)
+export val readFeed = (bytes: UInt8[], handlers: FeedHandlers, options: ReadFeedOptions = {}): Null | Error =>
+  readFeed0(bytes, handlers, options)
+export val readFeed = (stream: Stream<UInt8[]>, handlers: FeedHandlers, options: ReadFeedOptions = {}): Null | Error =>
+  readFeed0(stream, handlers, options)
+
+export val readFeedRows = (path: String, files: String[] = FEED_FILE_NAMES): { String: RawRow[] } | Error =>
+  readFeedRows0(path, files)
+export val readFeedRows = (bytes: UInt8[], files: String[] = FEED_FILE_NAMES): { String: RawRow[] } | Error =>
+  readFeedRows0(bytes, files)
+export val readFeedRows = (stream: Stream<UInt8[]>, files: String[] = FEED_FILE_NAMES): { String: RawRow[] } | Error =>
+  readFeedRows0(stream, files)
+
+export val toBytes = (path: String): UInt8[] | Error => toBytes0(path)
+export val toBytes = (bytes: UInt8[]): UInt8[] | Error => toBytes0(bytes)
+export val toBytes = (stream: Stream<UInt8[]>): UInt8[] | Error => toBytes0(stream)
+
+export val sizeOf = (path: String): Int64 | Null => sizeOf0(path)
+export val sizeOf = (bytes: UInt8[]): Int64 | Null => sizeOf0(bytes)

@@ -1,0 +1,54 @@
+import { suite, test, run, expect, toBe, toBeNull } from "std/test"
+import { writeFileBytes, withTempDir } from "std/fs"
+import { readStream } from "std/stream"
+import { toBytes, sizeOf } from "./source"
+
+val BYTES: UInt8[] = [
+  1,
+  2,
+  3,
+  4,
+  5
+]
+val NONE: UInt8[] = []
+
+val read = (result: UInt8[] | Error): UInt8[] =>
+  match result
+    is Error => NONE
+    else => result
+
+// what `use` makes of a file holding BYTES
+val withFile = <R>(use: (String) => R): R | Error =>
+  withTempDir(directory =>
+    val path = "${directory}/bytes"
+    writeFileBytes(path, BYTES)
+    return use(path)
+  )
+
+val s = suite("Source", [
+  test("reads bytes", () => [expect(read(toBytes(BYTES))).toBe(BYTES)]),
+
+  test("reads a path", () =>
+    [expect(withFile(path => read(toBytes(path)))).toBe(BYTES)]
+  ),
+
+  test("reads a stream of bytes", () =>
+    [expect(withFile(path => read(toBytes(readStream(path))))).toBe(BYTES)]
+  ),
+
+  test("knows the size of bytes", () =>
+    val five: Int64 = 5
+    return [expect(sizeOf(BYTES)).toBe(five)]
+  ),
+
+  test("knows the size of a file", () =>
+    val five: Int64 = 5
+    return [expect(withFile(path => sizeOf(path) ?? 0)).toBe(five)]
+  ),
+
+  test("does not guess the size of a path that cannot be read", () =>
+    [expect(sizeOf("no/such/file")).toBeNull()]
+  )
+])
+
+run(s)

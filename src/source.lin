@@ -1,0 +1,31 @@
+// Anything that can give up the bytes of a GTFS zip: a path, the bytes themselves or a byte stream.
+//
+// Differs from the original: a zip is read from its central directory, so a source is collected into
+// memory first (toBytes) rather than parsed as it arrives.
+
+import { readFileBytes, stat } from "std/fs"
+import { collect } from "std/stream"
+import { length } from "std/array"
+
+// The path of a zip, or its bytes. A `Stream<UInt8[]>` is accepted wherever a source is, by an
+// overload of its own, as a stream can only be read once.
+export type GTFSSource = String | UInt8[]
+
+export val toBytes = (source: String): UInt8[] | Error =>
+  readFileBytes(source)
+
+export val toBytes = (source: UInt8[]): UInt8[] | Error =>
+  source
+
+export val toBytes = (source: Stream<UInt8[]>): UInt8[] | Error =>
+  collect(source)
+
+// How many bytes the source holds, where it knows, so that progress can be reported against it.
+export val sizeOf = (source: String): Int64 | Null =>
+  val info = stat(source)
+  return match info
+    is Error => null
+    else => info["size"]
+
+export val sizeOf = (source: UInt8[]): Int64 | Null =>
+  length(source)
