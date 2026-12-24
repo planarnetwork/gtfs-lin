@@ -3,7 +3,8 @@
 // Differs from the original: a row is a map from column to value rather than a type per file, and
 // the columns are listed here as std has no schema package.
 
-import { for, some } from "std/iter"
+import { for } from "std/iter"
+import { contains } from "std/array"
 import { tryParseInt64, tryParseFloat64 } from "std/number"
 import { trim } from "std/string"
 import { fileName } from "./entity-type"
@@ -256,6 +257,6 @@ export val toRow = (file: FeedFileName, row: Row): RawRow =>
   READ_COLUMNS[file].for(column =>
     val value = row[column]
     if value != null then
-      out[column] = if numeric.some(name => name == column) then toNumber(value) else value
+      out[column] = if numeric.contains(column) then toNumber(value) else value
   )
   return out

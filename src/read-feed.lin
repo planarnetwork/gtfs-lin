@@ -3,8 +3,8 @@
 //
 // Differs from the original: each row is a new map, so it can be kept as it is.
 
-import { for, filter, map, some } from "std/iter"
-import { push } from "std/array"
+import { for, filter, map } from "std/iter"
+import { contains, push } from "std/array"
 import { FEED_FILES, READ_COLUMNS, FeedFileName, RawRow, feedFileOf, toRow } from "./feed-file"
 import { newCSVParser, write, end } from "./csv-parser"
 import { toBytes } from "./source"
@@ -41,7 +41,7 @@ val open = (read: Read, entry: ZipEntry): EntrySink | Null =>
   read["seen"][name] = true
 
   val asked: String[] = read["options"]["extraColumns"][name] ?? []
-  val extra = asked.filter(column => !READ_COLUMNS[file].some(known => known == column))
+  val extra = asked.filter(column => !READ_COLUMNS[file].contains(column))
   val parser = newCSVParser([...READ_COLUMNS[file], ...extra], row =>
     val typed = toRow(file, row)
     extra.for(column =>
