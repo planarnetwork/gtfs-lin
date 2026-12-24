@@ -142,7 +142,8 @@ pack() {
   trap 'rm -rf "${WORK:?}"' EXIT
   { echo lin-package.json; echo LICENSE; echo README.md; sources "$ROOT"; } | LC_ALL=C sort > "$WORK/list"
   mkdir -p dist
-  tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime='UTC 1970-01-01' \
+  # v7 headers, which every version of GNU tar writes alike
+  tar --format=v7--owner=0 --group=0 --numeric-owner --mtime='UTC 1970-01-01' \
     --mode='u+rw,go+r,go-w' --no-recursion -cf "$WORK/$name.tar" -T "$WORK/list"
   gzip -9 -n < "$WORK/$name.tar" > "dist/$name.tar.gz"
   echo "$(sha_of "dist/$name.tar.gz")  dist/$name.tar.gz"
