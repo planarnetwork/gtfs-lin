@@ -27,7 +27,7 @@ project and run `scripts/packages.sh install`.
 ```lin
 import { loadGTFS } from "../lin_modules/gtfs-lin/src/gtfs-loader"
 import { normalise } from "../lin_modules/gtfs-lin/src/normalise"
-import { readFeed, readFeedRows } from "../lin_modules/gtfs-lin/src/read-feed"
+import { readFeed, readFeedRows, FeedHandlers } from "../lin_modules/gtfs-lin/src/read-feed"
 import { RawRow } from "../lin_modules/gtfs-lin/src/feed-file"
 
 // What a journey planner plans over: times as seconds, calls grouped by trip, couplings noted.
@@ -38,7 +38,8 @@ val feed = loadGTFS("gtfs.zip")          // GTFSFeed | Error
 val rows = readFeedRows("gtfs.zip")      // { String: RawRow[] } | Error
 
 // Or a row at a time, inflating only the files that have a handler
-readFeed("gtfs.zip", { "stops.txt": (stop: RawRow): Null => index(stop) })
+val handlers: FeedHandlers = { "stops.txt": (stop: RawRow): Null => index(stop) }
+readFeed("gtfs.zip", handlers)
 ```
 
 ## Usage
