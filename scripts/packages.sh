@@ -24,18 +24,24 @@ sha_of() {
   fi
 }
 
+# A lin-package.json on one line
+flat() {
+  tr -d '\n\r' < "$1"
+  echo
+}
+
 # The string value of a top level field of a lin-package.json
 field() {
-  tr -d '\n\r' < "$1" | sed 's/"dependencies".*//' | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
+  flat "$1" | sed 's/"dependencies".*//' | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
 }
 
 listed_files() {
-  tr -d '\n\r' < "$1" | sed -n 's/.*"files"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr ',' '\n' | sed -n 's/.*"\(.*\)".*/\1/p'
+  flat "$1" | sed -n 's/.*"files"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr ',' '\n' | sed -n 's/.*"\(.*\)".*/\1/p'
 }
 
 # "name repo version sha256" for each dependency
 dependencies() {
-  tr -d '\n\r' < "$1" | sed -n 's/.*"dependencies"[[:space:]]*:[[:space:]]*{\(.*\)/\1/p' | awk '
+  flat "$1" | sed -n 's/.*"dependencies"[[:space:]]*:[[:space:]]*{\(.*\)/\1/p' | awk '
     function value(key,    found) {
       if (!match($0, "\"" key "\"[ \t]*:[ \t]*\"[^\"]*\"")) return "-"
       found = substr($0, RSTART, RLENGTH)
