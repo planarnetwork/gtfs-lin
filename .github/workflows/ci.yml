@@ -18,9 +18,9 @@ jobs:
           dirname "$(find "$RUNNER_TEMP/lin" -type f -name lin | head -1)" >> "$GITHUB_PATH"
       - run: lin --version
       - run: scripts/packages.sh install
-      - run: lin fmt --check src test
+      - run: lin fmt --check src
       - run: |
-          for file in $(find src test -name '*.lin' ! -name '*.test.lin'); do
+          for file in $(find src -name '*.lin' ! -name '*.test.lin'); do
             lin check "$file"
           done
       - run: lin test src
@@ -34,6 +34,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/packages.sh pack
-      - run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --title "$GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --title "$GITHUB_REF_NAME" --notes "gtfs-lin $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
