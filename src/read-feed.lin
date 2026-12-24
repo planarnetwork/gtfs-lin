@@ -4,8 +4,7 @@
 // Differs from the original: each row is a new map, so it can be kept as it is.
 
 import { for, filter, map } from "std/iter"
-import { push, indexOf } from "std/array"
-import { concat } from "std/iter"
+import { contains, push } from "std/array"
 import { FEED_FILES, READ_COLUMNS, FeedFileName, RawRow, feedFileOf, toRow } from "./feed-file"
 import { newCSVParser, write, end } from "./csv-parser"
 import { toBytes } from "./source"
@@ -41,11 +40,9 @@ val open = (read: Read, entry: ZipEntry): EntrySink | Null =>
   if handler == null then return null
   read["seen"][name] = true
 
-  val extraColumns = read["options"]["extraColumns"]
-  val asked: String[] = if extraColumns == null then [] else extraColumns[name] ?? []
-  val extra = asked.filter(column => READ_COLUMNS[file].indexOf(column) < 0)
-  val columns: String[] = concat(READ_COLUMNS[file], extra)
-  val parser = newCSVParser(columns, row =>
+  val asked: String[] = read["options"]["extraColumns"][name] ?? []
+  val extra = asked.filter(column => !READ_COLUMNS[file].contains(column))
+  val parser = newCSVParser([...READ_COLUMNS[file], ...extra], row =>
     val typed = toRow(file, row)
     extra.for(column =>
       val value = row[column]
@@ -79,9 +76,7 @@ val readEntries = (zip: UInt8[], handlers: FeedHandlers, options: ReadFeedOption
   return null
 
 val readFrom = (zip: UInt8[] | Error, handlers: FeedHandlers, options: ReadFeedOptions): Null | Error =>
-  match zip
-    is Error => zip
-    else => readEntries(zip, handlers, options)
+  if zip is Error then zip else readEntries(zip, handlers, options)
 
 // Read a feed, calling back once per row. Only the files with a handler are decompressed.
 export val readFeed = (source: String, handlers: FeedHandlers, options: ReadFeedOptions = {}): Null | Error =>
@@ -101,10 +96,7 @@ val collectRows = (zip: UInt8[] | Error, files: String[]): { String: RawRow[] } 
     rows[file] = collected
     handlers[file] = (row: RawRow): Null => collected.push(row)
   )
-  val result = readFrom(zip, handlers, {})
-  return match result
-    is Error => result
-    else => rows
+  return readFrom(zip, handlers, {}) ?? rows
 
 // Every row of every file asked for, in memory. A file the feed does not have has no rows.
 export val readFeedRows = (source: String, files: String[] = FEED_FILE_NAMES): { String: RawRow[] } | Error =>

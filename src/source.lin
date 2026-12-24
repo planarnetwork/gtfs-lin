@@ -23,9 +23,7 @@ export val toBytes = (source: Stream<UInt8[]>): UInt8[] | Error =>
 // How many bytes the source holds, where it knows, so that progress can be reported against it.
 export val sizeOf = (source: String): Int64 | Null =>
   val info = stat(source)
-  return match info
-    is Error => null
-    else => info["size"]
+  return if info is Error then null else info["size"]
 
 export val sizeOf = (source: UInt8[]): Int64 | Null =>
   length(source)

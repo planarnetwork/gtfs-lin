@@ -8,6 +8,8 @@ It reads any GTFS zip from a path, a stream of bytes or bytes already held. The 
 
 ## Install
 
+Needs Lin 2.1.0 or later.
+
 Add the dependency to `lin-package.json`, copy [`scripts/packages.sh`](scripts/packages.sh) into the
 project and run `scripts/packages.sh install`.
 
@@ -17,7 +19,7 @@ project and run `scripts/packages.sh install`.
   "version": "0.1.0",
   "files": ["src"],
   "dependencies": {
-    "gtfs-lin": { "repo": "planarnetwork/gtfs-lin", "version": "0.2.0", "sha256": "<of gtfs-lin.tar.gz>" }
+    "gtfs-lin": { "repo": "planarnetwork/gtfs-lin", "version": "0.3.0", "sha256": "<of gtfs-lin.tar.gz>" }
   }
 }
 ```

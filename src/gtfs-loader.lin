@@ -6,6 +6,7 @@
 // Differs from the original: the rows as they were written are read by readFeedRows rather than by a
 // `raw` option, and there is no loadGTFSFromUrl, as std/http gives a response body as text only.
 
+import { error } from "std/object"
 import { AgencyIndex, AreaIndex, DateNumber, Interchange, RouteIndex, ShapeIndex, StopIndex, TransfersByOrigin, Trip, TripLink } from "./gtfs"
 import { COLUMNS, entityTypeOf } from "./entity-type"
 import { newFieldParser, write, end } from "./csv-parser"
@@ -74,25 +75,22 @@ val loadTimetable = (zip: UInt8[], size: Int64 | Null, options: LoadOptions): GT
     "onEntryBytes": (entry: ZipEntry, bytes: Int64): Null => onEntryBytes(progress, entry, bytes)
   })
   if read is Error then return read
-  val error = load["error"]
-  if error != null then return error
+  val failure = load["error"]
+  if failure != null then return failure
 
   // something that is not a zip has no entries, so a feed that turned out to be an error page would
   // otherwise load as an empty one
   if load["found"] == 0 then
-    return {
-      "type": "error",
-      "message": "No GTFS files found. The source has to be a zip containing stops.txt, trips.txt, stop_times.txt and the rest; if it came from a url, check that the url really returns a feed rather than an error page."
-    }
+    return error(
+      "No GTFS files found. The source has to be a zip containing stops.txt, trips.txt, stop_times.txt and the rest; if it came from a url, check that the url really returns a feed rather than an error page."
+    )
 
   onBuilding(progress)
 
   return build(load["builder"])
 
 val loadFrom = (zip: UInt8[] | Error, size: Int64 | Null, options: LoadOptions): GTFSFeed | Error =>
-  match zip
-    is Error => zip
-    else => loadTimetable(zip, size, options)
+  if zip is Error then zip else loadTimetable(zip, size, options)
 
 // Load the zip at a path.
 export val loadGTFS = (path: String, options: LoadOptions = {}): GTFSFeed | Error =>
