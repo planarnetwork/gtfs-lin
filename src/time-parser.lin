@@ -6,13 +6,13 @@
 import { lengthBytes, byteAt, split, trim } from "std/string"
 import { length } from "std/array"
 import { tryParseFloat64, toInt32 } from "std/number"
+import { error } from "std/object"
 import { Time } from "./gtfs"
 
 val ZERO = 48
 val COLON = 58
 
-val unreadable = (time: String): Error =>
-  { "type": "error", "message": "Unable to parse duration: ${time}" }
+val unreadable = (time: String): Error => error("Unable to parse duration: ${time}")
 
 // An empty part counts as 0 and surrounding white space is ignored.
 val toNumber = (part: String): Float64 | Null =>

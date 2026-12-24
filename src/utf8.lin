@@ -45,18 +45,14 @@ val validLength = (bytes: UInt8[], i: Int32): Int32 =>
   val size = sequenceLength(bytes[i])
   if i + size > length(bytes) then return 0
   val text = fromUtf8(slice(bytes, i, i + size))
-  return match text
-    is Error => 0
-    else => size
+  return if text is Error then 0 else size
 
 val replaceInvalid = (bytes: UInt8[], i: Int32, from: Int32, parts: String[]): String =>
   val n = length(bytes)
   val size = if i < n then validLength(bytes, i) else 0
   if size > 0 then return replaceInvalid(bytes, i + size, from, parts)
   val valid = fromUtf8(slice(bytes, from, i))
-  match valid
-    is Error => null
-    else => parts.push(valid)
+  if valid is String then parts.push(valid)
   if i >= n then return parts.join("")
   parts.push(fromCodePoints([REPLACEMENT]))
   return replaceInvalid(bytes, i + 1, i + 1, parts)

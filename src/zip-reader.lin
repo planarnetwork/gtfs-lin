@@ -5,7 +5,8 @@
 // lost its directory to truncation is refused. Deflated data is inflated a block at a time, so that a
 // large file is parsed without being held whole.
 
-import { for, range, map, count, take } from "std/iter"
+import { for, findMap, range, map, count, take } from "std/iter"
+import { error } from "std/object"
 import { length, push, sortBy } from "std/array"
 import { slice, u16FromLe, u32FromLe, u64FromLe } from "std/bytes"
 import { inflate } from "std/compress"
@@ -52,6 +53,8 @@ type Located = {
   "header": Int64
 }
 
+val invalid = (): Error => error("invalid zip data")
+
 val u16 = (zip: UInt8[], at: Int64): Int64 =>
   u16FromLe(zip, toInt32(at))
 
@@ -97,8 +100,7 @@ val name = (zip: UInt8[], from: Int64, size: Int64): String =>
 
 val readDirectory = (zip: UInt8[], at: Int64, remaining: Int64, found: Located[]): Located[] | Error =>
   if remaining == 0 then return found
-  if !isAt(zip, at, DIRECTORY_ENTRY) then
-    return { "type": "error", "message": "invalid zip data" }
+  if !isAt(zip, at, DIRECTORY_ENTRY) then return invalid()
   val method = toInt32(u16(zip, at + 10))
   var compressed = u32(zip, at + 20)
   var original = u32(zip, at + 24)
@@ -130,15 +132,13 @@ val readDirectory = (zip: UInt8[], at: Int64, remaining: Int64, found: Located[]
 
 val extract = (zip: UInt8[], located: Located, sink: EntrySink, options: ReadZipOptions): Null | Error =>
   val header = located["header"]
-  if !isAt(zip, header, LOCAL_HEADER) then
-    return { "type": "error", "message": "invalid zip data" }
+  if !isAt(zip, header, LOCAL_HEADER) then return invalid()
   val start = toInt32(header + 30 + u16(zip, header + 26) + u16(zip, header + 28))
   val size = toInt32(located["entry"]["compressedSize"])
-  if start + size > length(zip) then
-    return { "type": "error", "message": "invalid zip data" }
+  if start + size > length(zip) then return invalid()
   val method = located["method"]
   if method != STORED && method != DEFLATED then
-    return { "type": "error", "message": "unknown compression type ${method}" }
+    return error("unknown compression type ${method}")
 
   val blocks = (size + BLOCK - 1) / BLOCK
   val block = (i: Int32): UInt8[] =>
@@ -165,17 +165,14 @@ val extract = (zip: UInt8[], located: Located, sink: EntrySink, options: ReadZip
       .inflate()
       .for(chunk => emit(chunk))
     if inflated is Error then return inflated
-  if read != located["entry"]["originalSize"] then
-    return { "type": "error", "message": "invalid zip data" }
+  if read != located["entry"]["originalSize"] then return invalid()
   return sink(decode(decoder, [], true), true)
 
-val extractAll = (zip: UInt8[], entries: Located[], i: Int32, open: (ZipEntry) => EntrySink | Null, options: ReadZipOptions): Null | Error =>
-  if i >= length(entries) then return null
-  val sink = open(entries[i]["entry"])
-  if sink != null then
-    val result = extract(zip, entries[i], sink, options)
-    if result is Error then return result
-  return extractAll(zip, entries, i + 1, open, options)
+val extractAll = (zip: UInt8[], entries: Located[], open: (ZipEntry) => EntrySink | Null, options: ReadZipOptions): Null | Error =>
+  entries.findMap(located =>
+    val sink = open(located["entry"])
+    return if sink == null then null else extract(zip, located, sink, options)
+  )
 
 // Reads a zip, offering its entries in the order it stores them.
 //
@@ -185,10 +182,9 @@ val extractAll = (zip: UInt8[], entries: Located[], i: Int32, open: (ZipEntry) =
 export val readZip = (zip: UInt8[], open: (ZipEntry) => EntrySink | Null, options: ReadZipOptions = {}): Null | Error =>
   val listing = directory(zip)
   if listing == null then
-    if isAt(zip, 0, LOCAL_HEADER) then
-      return { "type": "error", "message": "invalid zip data" }
-    return null
+    return if isAt(zip, 0, LOCAL_HEADER) then invalid() else null
   val entries = readDirectory(zip, listing[1], listing[0], [])
-  return match entries
-    is Error => entries
-    else => extractAll(zip, entries.sortBy(located => located["header"]), 0, open, options)
+  return if entries is Error then
+    entries
+  else
+    extractAll(zip, entries.sortBy(located => located["header"]), open, options)

@@ -8,6 +8,7 @@
 
 import { for, range, map, some } from "std/iter"
 import { push, length, indexOf } from "std/array"
+import { error } from "std/object"
 import { byteAt, lengthBytes, substringBytes, replaceAll, contains, fromCodePoints, startsWith } from "std/string"
 
 // A parsed row. A field the file leaves empty, or does not have a column for, is absent rather than
@@ -147,10 +148,9 @@ val readHeader = (parser: CSVParser, fields: String[]): Null | Error =>
   if length(fields) > 0 && fields[0].startsWith(mark) then
     fields[0] = substringBytes(fields[0], lengthBytes(mark), lengthBytes(fields[0]))
   if fields.some(name => name.contains("\r")) then
-    return {
-      "type": "error",
-      "message": "CSV with bare carriage return line endings is not supported, use \\n or \\r\\n"
-    }
+    return error(
+      "CSV with bare carriage return line endings is not supported, use \\n or \\r\\n"
+    )
   parser["header"] = fields
   parser["keys"] = fields.map(name => parser["columns"].indexOf(name))
   return null
@@ -163,10 +163,9 @@ val clear = (values: String[], i: Int32): Null =>
 val emitRow = (parser: CSVParser, fieldCount: Int32): Null | Error =>
   parser["rows"] = parser["rows"] + 1
   if parser["strict"] && fieldCount != length(parser["keys"]) then
-    return {
-      "type": "error",
-      "message": "Row ${parser["rows"]} has ${fieldCount} fields where the header has ${length(parser["keys"])}"
-    }
+    return error(
+      "Row ${parser["rows"]} has ${fieldCount} fields where the header has ${length(parser["keys"])}"
+    )
   return parser["onRow"](parser["values"])
 
 // Turn the fields of a row into values, or into the header if it is the first one
