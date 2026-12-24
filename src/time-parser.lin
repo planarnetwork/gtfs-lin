@@ -1,0 +1,52 @@
+// Parses time strings and returns them as seconds from midnight.
+//
+// Differs from the original: a function with no cache, as reading the digits costs less than
+// hashing the string would, and an unreadable time is an Error value rather than a throw.
+
+import { lengthBytes, byteAt, split, trim } from "std/string"
+import { length } from "std/array"
+import { tryParseFloat64, toInt32 } from "std/number"
+import { Time } from "./gtfs"
+
+val ZERO = 48
+val COLON = 58
+
+val unreadable = (time: String): Error =>
+  { "type": "error", "message": "Unable to parse duration: ${time}" }
+
+// An empty part counts as 0 and surrounding white space is ignored.
+val toNumber = (part: String): Float64 | Null =>
+  val text = trim(part)
+  return if text == "" then 0.0 else tryParseFloat64(text)
+
+val parseParts = (time: String): Time | Error =>
+  val parts = split(time, ":")
+  if length(parts) < 2 then return unreadable(time)
+  val hours = toNumber(parts[0])
+  val minutes = toNumber(parts[1])
+  val seconds = if length(parts) > 2 then toNumber(parts[2]) else 0.0
+  if hours == null || minutes == null || seconds == null then
+    return unreadable(time)
+  val total = hours * 3600.0 + minutes * 60.0 + seconds
+  return if total != total then unreadable(time) else toInt32(total)
+
+val scan = (time: String, i: Int32, n: Int32, total: Int32, part: Int32, colons: Int32): Time | Error =>
+  if i == n then
+    if colons == 1 then
+      (total * 60 + part) * 60
+    else if colons == 2 then
+      total * 60 + part
+    else
+      parseParts(time)
+  else
+    val byte = byteAt(time, i)
+    if byte == COLON then
+      scan(time, i + 1, n, total * 60 + part, 0, colons + 1)
+    else if byte >= ZERO && byte < ZERO + 10 then
+      scan(time, i + 1, n, total, part * 10 + (byte - ZERO), colons)
+    else
+      parseParts(time)
+
+// Convert a "HH:MM" or "HH:MM:SS" time string to seconds from midnight. Hours are not capped at 24.
+export val getTime = (time: String): Time | Error =>
+  scan(time, 0, lengthBytes(time), 0, 0, 0)

@@ -1,0 +1,25 @@
+import { expect, toBe, toSatisfy, test, suite, run } from "std/test"
+import { getTime } from "./time-parser"
+
+run(suite("getTime", [
+  test("turns a time string into seconds from midnight", () => [
+    expect(getTime("00:00:00")).toBe(0),
+    expect(getTime("00:00:10")).toBe(10),
+    expect(getTime("00:02:10")).toBe(130),
+    expect(getTime("03:02:10")).toBe(10930)
+  ]),
+
+  // a call after midnight belongs to the day the trip started
+  test("does not cap the hours at 24", () => [
+    expect(getTime("25:30:00")).toBe(91800)
+  ]),
+
+  test("accepts a time with no seconds", () => [expect(getTime("10:00")).toBe(36000)]),
+
+  // a blank arrival_time is legitimate GTFS for a stop the feed gives no time for, and this does
+  // not handle it
+  test("refuses a time it cannot read", () => [
+    expect(getTime("")).toSatisfy(time => time is Error),
+    expect(getTime("not a time")).toSatisfy(time => time is Error)
+  ])
+]))

@@ -1,0 +1,23 @@
+import { expect, toBe, test, suite, run } from "std/test"
+import { transferModes } from "./transfer-mode"
+
+val none: String[] = []
+
+run(suite("transferModes", [
+  test("reads a single mode", () => [expect(transferModes("TUBE")).toBe(["TUBE"])]),
+
+  test("reads every tag of a compound mode", () => [
+    expect(transferModes("TRANSFER|TUBE")).toBe(["TRANSFER", "TUBE"]),
+    expect(transferModes("BUS|WALK")).toBe(["BUS", "WALK"])
+  ]),
+
+  test("reads a bare TRANSFER as itself", () => [
+    expect(transferModes("TRANSFER")).toBe(["TRANSFER"])
+  ]),
+
+  test("gives nothing for a transfer with no mode", () => [
+    expect(transferModes(null)).toBe(none),
+    expect(transferModes("")).toBe(none),
+    expect(transferModes("|")).toBe(none)
+  ])
+]))

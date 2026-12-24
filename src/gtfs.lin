@@ -1,0 +1,146 @@
+// The types a feed is read into.
+//
+// Differs from the original: times, durations and dates are Int32, so that a planner can copy them
+// straight into flat integer arrays, and a calendar's days are a Sunday-first Boolean[] of seven.
+// A field the feed may leave out is `T | Null`.
+
+import { ServiceCalendar as ServiceCalendar0 } from "./service"
+
+// A duration is seconds.
+export type Duration = Int32
+
+// 0 is Sunday, 1 is Monday, up to 6, Saturday.
+export type DayOfWeek = Int32
+
+// StopID e.g. NRW
+export type StopID = String
+
+// Time in seconds since midnight (note this may be greater than 24 hours).
+export type Time = Int32
+
+// GTFS stop time
+export type StopTime = {
+  // The stop as the feed gives it, which may identify a platform within a station
+  "stop": StopID,
+  "arrivalTime": Time,
+  "departureTime": Time,
+  "pickUp": Boolean,
+  "dropOff": Boolean
+}
+
+// The end time of a transfer with no time window: later than any time a feed can express.
+export val NO_END_TIME: Time = 2147483647
+
+// A walk between two stops, available between the given times.
+export type Transfer = { "origin": StopID, "destination": StopID, "duration": Duration, "startTime": Time, "endTime": Time, "mode": String | Null }
+
+// GTFS trip_id
+export type TripID = String
+
+// GTFS service_id, used to determine the trip's calendar
+export type ServiceID = String
+
+// GTFS route_id
+export type RouteID = String
+
+// GTFS shape_id
+export type ShapeID = String
+
+export type ServiceCalendar = ServiceCalendar0
+
+// GTFS trip
+export type Trip = {
+  "tripId": TripID,
+  // The trip's stopping pattern as the feed gives it, passing points and all
+  "stopTimes": StopTime[],
+  "serviceId": ServiceID,
+  "service": ServiceCalendar,
+  "routeId": RouteID | Null,
+  "shortName": String | Null,
+  "headsign": String | Null,
+  // The line this trip runs over, into the feed's shapes. Null where it names none.
+  "shapeId": ShapeID | Null
+}
+
+// A transfers.txt row of transfer_type 4, saying the vehicle of one trip carries on as another.
+//
+// The stops are optional in GTFS and identify platforms rather than the station the coupling
+// happens at, so they place the coupling within each trip rather than name where it is.
+export type TripLink = { "fromTripId": TripID, "toTripId": TripID, "fromStop": StopID | Null, "toStop": StopID | Null }
+
+// Date stored as a number, e.g 20181225
+export type DateNumber = Int32
+
+// Index of dates, used to access exclude/include dates in O(1) time
+export type DateIndex = { DateNumber: Boolean }
+
+// GTFS calendar
+export type Calendar = {
+  "serviceId": ServiceID,
+  "startDate": DateNumber,
+  "endDate": DateNumber,
+  // indexed by DayOfWeek
+  "days": Boolean[],
+  "exclude": DateIndex,
+  "include": DateIndex
+}
+
+// Calendars indexed by service ID
+export type CalendarIndex = { ServiceID: Calendar }
+
+// GTFS stop.
+//
+// Only the id and the position are required of a feed, and an empty field is read as null rather
+// than as the empty string.
+export type Stop = {
+  "id": StopID,
+  // stop_code, which is what a feed identifying platforms calls the station they belong to
+  "code": String | Null,
+  "name": String | Null,
+  "description": String | Null,
+  "latitude": Float64,
+  "longitude": Float64,
+  "timezone": String | Null,
+  "locationType": Int32,
+  "parentStation": StopID | Null,
+  "platformCode": String | Null
+}
+
+// Stops indexed by ID
+export type StopIndex = { StopID: Stop }
+
+// GTFS agency_id
+export type AgencyID = String
+
+// GTFS area_id
+export type AreaID = String
+
+// GTFS route
+export type Route = { "id": RouteID, "agencyId": AgencyID | Null, "shortName": String | Null, "longName": String | Null, "type": Int32, "color": String | Null, "textColor": String | Null, "url": String | Null, "description": String | Null }
+
+// Routes indexed by ID
+export type RouteIndex = { RouteID: Route }
+
+// GTFS agency. The id is as the feed wrote it, which in a GB rail feed is the NOC form, `=AW`.
+export type Agency = { "id": AgencyID, "name": String | Null, "url": String | Null, "timezone": String | Null, "lang": String | Null, "phone": String | Null, "fareUrl": String | Null }
+
+// Agencies indexed by ID
+export type AgencyIndex = { AgencyID: Agency }
+
+// A flat, named set of stops - areas.txt and stop_areas.txt read as one thing.
+export type Area = { "id": AreaID, "name": String | Null, "stops": StopID[] }
+
+// Areas indexed by ID
+export type AreaIndex = { AreaID: Area }
+
+// A point on the line a trip runs over.
+export type ShapePoint = { "latitude": Float64, "longitude": Float64 }
+
+// The lines the feed's trips run over, indexed by id and each in sequence order.
+export type ShapeIndex = { ShapeID: ShapePoint[] }
+
+// Minimum time needed to change vehicles at each stop
+export type Interchange = { StopID: Time }
+
+// Footpaths out of each stop
+export type TransfersByOrigin = { StopID: Transfer[] }

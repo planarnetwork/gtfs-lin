@@ -1,0 +1,115 @@
+// The feed put into the terms a journey planner plans in.
+//
+// Differs from the original: two stations sharing a stop_code are an Error value rather than a
+// throw, and `stations` is a map object.
+
+import { for, filter, map } from "std/iter"
+import { push, length } from "std/array"
+import { keys, values } from "std/object"
+import { Interchange, Stop, StopID, StopIndex, StopTime, Transfer, Trip } from "./gtfs"
+import { GTFSFeed } from "./gtfs-loader"
+import { linkTrips } from "./linked-trips"
+
+// What the timetable is built from, once the feed has been put into the terms the algorithm plans
+// in. Trips and calls are parallel: calls[i] is the usable calls of trips[i], in feed order.
+export type TimetableInput = {
+  "trips": Trip[],
+  "calls": StopTime[][],
+  "transfers": Transfer[],
+  "interchange": Interchange,
+  // Feed stop id to the code of the station it belongs to
+  "stations": { StopID: StopID }
+}
+
+// A feed may group stops under a station and those under a station in turn, so the walk up is
+// bounded rather than assumed to terminate.
+val MAX_PARENT_DEPTH = 10
+
+// A call a passenger can use, as opposed to a point the vehicle only passes through. This is the
+// line between what the algorithm plans with and what it ignores, so anything undoing the filter
+// has to agree with it.
+export val isCall = (stopTime: StopTime): Boolean =>
+  stopTime["pickUp"] || stopTime["dropOff"]
+
+val resolveStation = (stops: StopIndex, stop: Stop, depth: Int32): Stop =>
+  val parentId = stop["parentStation"]
+  if depth >= MAX_PARENT_DEPTH || parentId == null then return stop
+  val parent = stops[parentId]
+  return if parent == null then stop else resolveStation(stops, parent, depth + 1)
+
+// Maps every stop to the station it belongs to, named by the station's stop_code where the feed
+// gives one. That is the identifier the algorithm plans with.
+//
+// GTFS puts no uniqueness requirement on stop_code, so two stations sharing one are rejected
+// rather than planned as the same place.
+val stationCodes = (stops: StopIndex): { StopID: StopID } | Error =>
+  var claimed: { StopID: StopID } = {}
+  var stations: { StopID: StopID } = {}
+  var clash: String | Null = null
+  values(stops).for(stop =>
+    val station = resolveStation(stops, stop, 0)
+    val code = station["code"] ?? station["id"]
+    val owner = claimed[code]
+    if clash == null && owner != null && owner != station["id"] then
+      clash = "Stops ${owner} and ${station["id"]} both have the stop_code ${code}, which identifies the station"
+    claimed[code] = station["id"]
+    stations[stop["id"]] = code
+  )
+  val message = clash
+  if message != null then return { "type": "error", "message": message }
+  return stations
+
+val resolve = (stations: { StopID: StopID }, stops: StopIndex, feed: GTFSFeed): TimetableInput =>
+  val station = (id: StopID): StopID => stations[id] ?? id
+  val trips: Trip[] = []
+  val calls: StopTime[][] = []
+
+  val add = (trip: Trip): Null =>
+    val tripCalls = trip["stopTimes"].filter(isCall)
+    // a trip that cannot be both boarded and alighted is of no use
+    if length(tripCalls) > 1 then
+      trips.push(trip)
+      calls.push(tripCalls)
+
+  feed["trips"].for(trip => add(trip))
+  linkTrips(feed["trips"], feed["links"], station).for(trip => add(trip))
+
+  val transfers: Transfer[] = []
+  var interchange: Interchange = {}
+
+  keys(feed["interchange"]).for(stop =>
+    interchange[station(stop)] = feed["interchange"][stop] ?? 0
+  )
+
+  keys(feed["transfers"]).for(origin =>
+    (feed["transfers"][origin] ?? []).for(transfer =>
+      val from = station(transfer["origin"])
+      val to = station(transfer["destination"])
+      // moving between two platforms of one station is what interchange time is for
+      if from != to then
+        transfers.push({ ...transfer, "origin": from, "destination": to })
+    )
+  )
+
+  return {
+    "trips": trips,
+    "calls": calls,
+    "transfers": transfers,
+    "interchange": interchange,
+    "stations": stations
+  }
+
+// Puts the feed into the terms the algorithm plans in: stops are the stations they belong to, and
+// only the trips a passenger can both board and alight are kept.
+//
+// Interchange time and transfers are defined at the station and a change of vehicle is only
+// possible there, so a feed that identifies platforms individually has to be resolved to the
+// station before it can be planned with.
+//
+// The feed is only read. Where a call is is answered by stations rather than by rewriting the stop
+// times, so the trips keep the stopping pattern the feed gave them, passing points and all.
+export val normalise = (feed: GTFSFeed): TimetableInput | Error =>
+  val stations = stationCodes(feed["stops"])
+  return match stations
+    is Error => stations
+    else => resolve(stations, feed["stops"], feed)

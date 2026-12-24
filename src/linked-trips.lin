@@ -1,0 +1,192 @@
+// Coupled trips: the through trip a passenger stays on across a coupling.
+//
+// Differs from the original: the set of coupled trip ids is a `{ TripID: Boolean }` map, and the
+// services shifted a day earlier are cached by their key.
+
+import { for, range } from "std/iter"
+import { push, length, slice } from "std/array"
+import { cos, PI } from "std/math"
+import { toFloat64 } from "std/number"
+import { ShapeID, ShapeIndex, ShapePoint, Stop, StopID, StopIndex, StopTime, Trip, TripID, TripLink } from "./gtfs"
+import { ServiceCalendar, newLinkedService, dayEarlier } from "./service"
+
+val SECONDS_IN_DAY = 86400
+
+// Every trip a link names.
+//
+// Planning for a single date keeps only the trips running on it, and a portion leaving after
+// midnight runs on the day after the trip it continues, so the coupled trips are kept whatever date
+// is planned for. The calendar still decides which of them can be boarded.
+export val coupledTripIds = (links: TripLink[]): { TripID: Boolean } =>
+  var ids: { TripID: Boolean } = {}
+  links.for(link =>
+    ids[link["fromTripId"]] = true
+    ids[link["toTripId"]] = true
+  )
+  return ids
+
+// The trips the links name. Only a few thousand trips of a feed's hundreds of thousands are coupled,
+// so they are picked out rather than all of them indexed.
+val indexTrips = (trips: Trip[], links: TripLink[]): { TripID: Trip } =>
+  val wanted = coupledTripIds(links)
+  var byId: { TripID: Trip } = {}
+  trips.for(trip =>
+    if wanted[trip["tripId"]] != null then byId[trip["tripId"]] = trip
+  )
+  return byId
+
+// The two trips' calls as one, sharing a single call at the coupling: the passenger arrives on the
+// first trip and leaves on the second, so that call is set down by one and picked up by the other.
+val joinCalls = (from: StopTime[], alights: Int32, to: StopTime[], boards: Int32, shift: Int32): StopTime[] =>
+  val stopTimes: StopTime[] = slice(from, 0, alights)
+  stopTimes.push({
+    ...from[alights],
+    "departureTime": to[boards]["departureTime"] + shift,
+    "pickUp": to[boards]["pickUp"]
+  })
+  range(boards + 1, length(to)).for(i =>
+    if shift == 0 then
+      stopTimes.push(to[i])
+    else
+      stopTimes.push({
+        ...to[i],
+        "arrivalTime": to[i]["arrivalTime"] + shift,
+        "departureTime": to[i]["departureTime"] + shift
+      })
+  )
+  return stopTimes
+
+val findStop = (stopTimes: StopTime[], at: StopID, station: (StopID) => StopID, last: Boolean, i: Int32): Int32 =>
+  if i >= length(stopTimes) then
+    -1
+  else
+    val position = if last then length(stopTimes) - 1 - i else i
+    if station(stopTimes[position]["stop"]) == at then
+      position
+    else
+      findStop(stopTimes, at, station, last, i + 1)
+
+// Where the coupling is within a trip: the last call there for the trip being left, the first for
+// the one being joined, which is as far as the passenger rides one and as early as they board the
+// other. A link that names no stop couples the trips end to end.
+val indexOfStop = (stopTimes: StopTime[], stop: StopID | Null, station: (StopID) => StopID, last: Boolean): Int32 | Null =>
+  val position = if stop == null then
+    if last then length(stopTimes) - 1 else 0
+  else
+    findStop(stopTimes, station(stop), station, last, 0)
+  return if position < 0 || position >= length(stopTimes) then null else position
+
+// The shape of the trip a coupling makes, named after the two shapes it joins and where. The same two
+// trains can couple at one station on some dates and another on others, and those are different
+// lines.
+val linkedShapeId = (from: Trip, to: Trip, link: TripLink): ShapeID | Null =>
+  val fromShape = from["shapeId"]
+  val toShape = to["shapeId"]
+  if fromShape == null || toShape == null then return null
+  val fromStop = link["fromStop"]
+  val toStop = link["toStop"]
+  return if fromStop == null || toStop == null then
+    "${fromShape}_${toShape}"
+  else
+    "${fromShape}_${toShape}_${fromStop}_${toStop}"
+
+// The trips a passenger can stay on across a coupling, one per link.
+//
+// A link says a vehicle carries on as another trip, so staying on it is a trip in its own right:
+// the arriving trip's calls up to the coupling, then the departing trip's. The two trips are left
+// as they are and the through trip is added alongside them, because each still runs alone on the
+// days the other does not, and each is still boarded by passengers who really do change.
+//
+// A trip tells its times in its own service day, so a portion leaving after midnight departs
+// earlier in the day than the trip it continues arrived. It is moved onto the arriving trip's day,
+// forwards only, so that the through trip reads from its first call however the feed dated it.
+//
+// The through trip is the train the passenger boarded, so it keeps the arriving trip's route and
+// headcode, and it goes where the departing trip goes, so it takes that one's headsign. Its shape is
+// the two trips' shapes joined at the coupling, which `linkShapes` makes.
+export val linkTrips = (trips: Trip[], links: TripLink[], station: (StopID) => StopID): Trip[] =>
+  val linked: Trip[] = []
+  if length(links) == 0 then return linked
+  val byId = indexTrips(trips, links)
+  var earlier: { String: ServiceCalendar } = {}
+  links.for(link =>
+    val from = byId[link["fromTripId"]]
+    val to = byId[link["toTripId"]]
+    if from == null || to == null then return null
+    val alights = indexOfStop(from["stopTimes"], link["fromStop"], station, true)
+    val boards = indexOfStop(to["stopTimes"], link["toStop"], station, false)
+    if alights == null || boards == null then return null
+    val arrival = from["stopTimes"][alights]["arrivalTime"]
+    val departure = to["stopTimes"][boards]["departureTime"]
+    val shift = if departure < arrival then SECONDS_IN_DAY else 0
+    // a coupling more than a day apart is not one a day's shift can put in order
+    if departure + shift < arrival then
+      return null
+    var service = to["service"]
+    if shift != 0 then
+      val cached = earlier[service["key"]] ?? dayEarlier(service)
+      earlier[service["key"]] = cached
+      service = cached
+    linked.push({
+      "tripId": "${from["tripId"]}_${to["tripId"]}",
+      "serviceId": "${from["serviceId"]}_${to["serviceId"]}",
+      "stopTimes": joinCalls(from["stopTimes"], alights, to["stopTimes"], boards, shift),
+      "service": newLinkedService(from["service"], service),
+      "routeId": from["routeId"],
+      "shortName": from["shortName"],
+      "headsign": to["headsign"],
+      "shapeId": linkedShapeId(from, to, link)
+    })
+    return null
+  )
+  return linked
+
+// The index of the point nearest the stop, the last of equally near points or the first. Nothing
+// where there is no stop to be near.
+val nearestPoint = (shape: ShapePoint[], stop: Stop | Null, last: Boolean): Int32 | Null =>
+  if stop == null then return null
+  // near enough to flat over the distance between two points of a line, and only ever compared
+  val scale = cos(stop["latitude"] * PI / 180.0)
+  var nearest = 0
+  var distance = 1.0 / 0.0
+  range(0, length(shape)).for(i =>
+    val dLat = shape[i]["latitude"] - stop["latitude"]
+    val dLon = (shape[i]["longitude"] - stop["longitude"]) * scale
+    val d = dLat * dLat + dLon * dLon
+    if d < distance || (last && d == distance) then
+      nearest = i
+      distance = d
+  )
+  return nearest
+
+// The shapes of the trips a coupling makes, keyed as `linkTrips` names them: the arriving trip's
+// shape as far as the coupling, then the departing trip's from it.
+//
+// Shapes rarely say how far along them each call is, so the coupling is found by where it is: the
+// last point of the arriving shape nearest the stop the link names, and the first of the departing
+// one. A link that names no stop joins the shapes end to end. Couplings between the same two shapes
+// at the same stops make one shape.
+export val linkShapes = (trips: Trip[], links: TripLink[], shapes: ShapeIndex, stops: StopIndex): ShapeIndex =>
+  var linked: ShapeIndex = {}
+  if length(links) == 0 then return linked
+  val byId = indexTrips(trips, links)
+  links.for(link =>
+    val from = byId[link["fromTripId"]]
+    val to = byId[link["toTripId"]]
+    if from == null || to == null then return null
+    val id = linkedShapeId(from, to, link)
+    val arriving = shapes[from["shapeId"] ?? ""]
+    val departing = shapes[to["shapeId"] ?? ""]
+    if id == null || linked[id] != null || arriving == null || departing == null then
+      return null
+    val end = nearestPoint(arriving, stops[link["fromStop"] ?? ""], true) ?? length(arriving) - 1
+    val start = nearestPoint(departing, stops[link["toStop"] ?? ""], false) ?? 0
+    val joint = arriving[end]
+    val first = departing[start]
+    val repeated = joint["latitude"] == first["latitude"] && joint["longitude"] == first["longitude"]
+    val line: ShapePoint[] = slice(arriving, 0, end + 1)
+    range(if repeated then start + 1 else start, length(departing)).for(i => line.push(departing[i]))
+    linked[id] = line
+    return null
+  )
+  return linked

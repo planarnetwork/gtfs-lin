@@ -1,0 +1,29 @@
+// Arithmetic on dates held as numbers, e.g. 20190417.
+//
+// Differs from the original: getDateNumber takes a std/datetime Date rather than a JavaScript one.
+
+import { Date, toEpochDay, fromEpochDay, weekday } from "std/datetime"
+import { toInt32 } from "std/number"
+import { DateNumber, DayOfWeek } from "./gtfs"
+
+val toDate = (date: DateNumber): Date => {
+  "year": date / 10000,
+  "month": date / 100 % 100,
+  "day": date % 100
+}
+
+// Convert a Date into a numeric representation e.g. 20190417
+export val getDateNumber = (date: Date): DateNumber =>
+  toInt32(date["year"] * 10000 + date["month"] * 100 + date["day"])
+
+// Number of days from one date to another, negative if the second is the earlier
+export val daysBetween = (from: DateNumber, to: DateNumber): Int32 =>
+  toInt32(toEpochDay(toDate(to)) - toEpochDay(toDate(from)))
+
+// The date the given number of days after the given one
+export val addDays = (date: DateNumber, days: Int32): DateNumber =>
+  getDateNumber(fromEpochDay(toEpochDay(toDate(date)) + days))
+
+// Sunday = 0, Monday = 1...
+export val getDayOfWeek = (date: DateNumber): DayOfWeek =>
+  weekday(toDate(date))

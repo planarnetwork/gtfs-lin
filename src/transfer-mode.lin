@@ -1,0 +1,9 @@
+import { filter } from "std/iter"
+import { split } from "std/string"
+
+// The tags of a transfer's mode, which the feed writes pipe separated and sorted - `BUS|WALK`.
+export val transferModes = (mode: String | Null): String[] =>
+  if mode == null || mode == "" then
+    []
+  else
+    split(mode, "|").filter(tag => tag != "")

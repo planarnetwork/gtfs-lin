@@ -1,0 +1,119 @@
+import { expect, toBe, test, suite, run } from "std/test"
+import { Service, newService, newLinkedService, runsOn, dayEarlier } from "./service"
+import { DayOfWeek } from "./gtfs"
+
+val allDays = [
+  true,
+  true,
+  true,
+  true,
+  true,
+  true,
+  true
+]
+
+// 20180101 is a Monday
+val MONDAY = 20180101
+val TUESDAY = 20180102
+val noDays = [
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false
+]
+
+val onlyOn = (dow: DayOfWeek): Boolean[] =>
+  val days = [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+  ]
+  days[dow] = true
+  return days
+
+run(suite("Service", [
+  test("checks the start date", () =>
+    val service = newService(20181001, 20181015, allDays, {})
+    return [expect(runsOn(service, 20180930, 1)).toBe(false)]
+  ),
+
+  test("checks the end date", () =>
+    val service = newService(20181001, 20181015, allDays, {})
+    return [expect(runsOn(service, 20181016, 1)).toBe(false)]
+  ),
+
+  test("checks dates within range", () =>
+    val service = newService(20181001, 20181015, allDays, {})
+    return [expect(runsOn(service, 20181010, 1)).toBe(true)]
+  ),
+
+  test("checks the day of the week", () =>
+    val days = [
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+    val service = newService(20181001, 20991231, days, {})
+    return [expect(runsOn(service, 20181016, 1)).toBe(false)]
+  ),
+
+  test("checks include days", () =>
+    val service = newService(20991231, 20991231, allDays, { 20181022: true })
+    return [expect(runsOn(service, 20181022, 1)).toBe(true)]
+  ),
+
+  test("checks exclude days", () =>
+    val service = newService(20181001, 20991231, allDays, { 20181022: false })
+    return [expect(runsOn(service, 20181022, 1)).toBe(false)]
+  )
+]))
+
+run(suite("Service.dayEarlier", [
+  test("moves the days of the week back one", () =>
+    val service = dayEarlier(newService(20180101, 20181231, onlyOn(2), {}))
+    return [
+      expect(runsOn(service, MONDAY, 1)).toBe(true),
+      expect(runsOn(service, TUESDAY, 2)).toBe(false)
+    ]
+  ),
+
+  test("moves the date range back one", () =>
+    val service = dayEarlier(newService(20180102, 20180102, allDays, {}))
+    return [
+      expect(runsOn(service, MONDAY, 1)).toBe(true),
+      expect(runsOn(service, TUESDAY, 2)).toBe(false)
+    ]
+  ),
+
+  test("moves exception dates back one", () =>
+    val service = dayEarlier(newService(20180101, 20181231, onlyOn(2), { 20180109: false }))
+    return [
+      expect(runsOn(service, MONDAY, 1)).toBe(true),
+      expect(runsOn(service, 20180108, 1)).toBe(false)
+    ]
+  )
+]))
+
+run(suite("LinkedService", [
+  test("runs on the days both services do", () =>
+    val service = newLinkedService(
+      newService(20180101, 20181231, allDays, {}),
+      newService(20180101, 20180101, allDays, {})
+    )
+    return [
+      expect(runsOn(service, MONDAY, 1)).toBe(true),
+      expect(runsOn(service, TUESDAY, 2)).toBe(false)
+    ]
+  )
+]))

@@ -1,0 +1,23 @@
+import { expect, toBe, test, suite, run } from "std/test"
+import { getDateNumber, daysBetween, addDays, getDayOfWeek } from "./date-util"
+
+run(suite("date util", [
+  test("numbers a date", () => [
+    expect(getDateNumber({ "year": 2019, "month": 4, "day": 17 })).toBe(20190417)
+  ]),
+
+  test("counts the days between two dates", () => [
+    expect(daysBetween(20181231, 20190101)).toBe(1),
+    expect(daysBetween(20200301, 20200228)).toBe(-2)
+  ]),
+
+  test("adds days across months and leap years", () => [
+    expect(addDays(20200228, 1)).toBe(20200229),
+    expect(addDays(20190301, -1)).toBe(20190228)
+  ]),
+
+  test("numbers the days of the week from Sunday", () => [
+    expect(getDayOfWeek(20180101)).toBe(1),
+    expect(getDayOfWeek(20180107)).toBe(0)
+  ])
+]))

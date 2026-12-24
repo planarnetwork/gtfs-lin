@@ -1,0 +1,495 @@
+import { expect, toBe, toBeNull, test, suite, run } from "std/test"
+import { map, filter } from "std/iter"
+import { linkShapes, linkTrips } from "./linked-trips"
+import { ServiceCalendar, newService, runsOn } from "./service"
+import { ShapePoint, Stop, StopID, StopIndex, StopTime, Time, Trip, TripLink } from "./gtfs"
+
+val st = (stop: StopID, arrivalTime: Time | Null, departureTime: Time | Null): StopTime => {
+  "stop": stop,
+  "arrivalTime": arrivalTime ?? departureTime ?? 0,
+  "departureTime": departureTime ?? arrivalTime ?? 0,
+  "dropOff": arrivalTime != null,
+  "pickUp": departureTime != null
+}
+
+// 20180101 is a Monday
+val MONDAY = 20180101
+val TUESDAY = 20180102
+val everyDay = newService(
+  20180101,
+  20181231,
+  [
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true
+  ],
+  {}
+)
+val mondays = newService(
+  20180101,
+  20181231,
+  [
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    false
+  ],
+  {}
+)
+val tuesdays = newService(
+  20180101,
+  20181231,
+  [
+    false,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false
+  ],
+  {}
+)
+
+val trip = (tripId: String, service: ServiceCalendar, stopTimes: StopTime[]): Trip => {
+  "tripId": tripId,
+  "serviceId": tripId,
+  "stopTimes": stopTimes,
+  "service": service
+}
+
+val link = (fromTripId: String, toTripId: String, fromStop: StopID | Null = null, toStop: StopID | Null = null): TripLink => {
+  "fromTripId": fromTripId,
+  "toTripId": toTripId,
+  "fromStop": fromStop,
+  "toStop": toStop
+}
+
+val platforms: { StopID: StopID } = { "B1": "B", "B2": "B" }
+val station = (stop: StopID): StopID => platforms[stop] ?? stop
+
+val at = (t: Trip): String[] =>
+  t["stopTimes"].map(s => "${s["stop"]}@${s["arrivalTime"]}/${s["departureTime"]}")
+
+val none: String[] = []
+val ids = (trips: Trip[]): String[] => trips.map(t => t["tripId"])
+
+run(suite("linkTrips", [
+  test("returns nothing when the feed has no links", () => [
+    expect(ids(linkTrips([trip("a", everyDay, [st("A", null, 100)])], [], station))).toBe(none)
+  ]),
+
+  test("joins a portion onto the trip it continues as", () =>
+    val portion = trip("p", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 200)
+    ])
+    val base = trip("b", everyDay, [
+      st("B", 250, 300),
+      st("C", 400, null)
+    ])
+    val linked = linkTrips([portion, base], [link("p", "b", "B", "B")], station)[0]
+    return [
+      expect(linked["tripId"]).toBe("p_b"),
+      expect(at(linked)).toBe(["A@100/100", "B@200/300", "C@400/400"])
+    ]
+  ),
+
+  test("splits a portion off part way along the trip it continues", () =>
+    val base = trip("b", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 250),
+      st("C", 400, null)
+    ])
+    val portion = trip("p", everyDay, [
+      st("B", 260, 300),
+      st("D", 500, null)
+    ])
+    val linked = linkTrips([base, portion], [link("b", "p", "B", "B")], station)[0]
+    return [expect(at(linked)).toBe(["A@100/100", "B@200/300", "D@500/500"])]
+  ),
+
+  test("leaves both trips as they are", () =>
+    val base = trip("b", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 250),
+      st("C", 400, null)
+    ])
+    val portion = trip("p", everyDay, [
+      st("B", 260, 300),
+      st("D", 500, null)
+    ])
+    val linked = linkTrips([base, portion], [link("b", "p", "B", "B")], station)
+    return [
+      expect(at(base)).toBe(["A@100/100", "B@200/250", "C@400/400"]),
+      expect(at(portion)).toBe(["B@260/300", "D@500/500"])
+    ]
+  ),
+
+  test("takes set down from the arriving trip and pick up from the departing one", () =>
+    val portion = trip("p", everyDay, [
+      st("A", null, 100),
+      st("B", 200, null)
+    ])
+    val base = trip("b", everyDay, [
+      st("B", null, 300),
+      st("C", 400, null)
+    ])
+    val linked = linkTrips([portion, base], [link("p", "b", "B", "B")], station)[0]
+    return [
+      expect(linked["stopTimes"][1]["dropOff"]).toBe(true),
+      expect(linked["stopTimes"][1]["pickUp"]).toBe(true)
+    ]
+  ),
+
+  test("matches the coupling on the station rather than the platform", () =>
+    val portion = trip("p", everyDay, [
+      st("A", null, 100),
+      st("B1", 200, 200)
+    ])
+    val base = trip("b", everyDay, [
+      st("B2", 250, 300),
+      st("C", 400, null)
+    ])
+    val linked = linkTrips([portion, base], [link("p", "b", "B1", "B2")], station)[0]
+    return [expect(at(linked)).toBe(["A@100/100", "B1@200/300", "C@400/400"])]
+  ),
+
+  test("couples end to end when the link names no stop", () =>
+    val portion = trip("p", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 200)
+    ])
+    val base = trip("b", everyDay, [
+      st("B", 250, 300),
+      st("C", 400, null)
+    ])
+    val linked = linkTrips([portion, base], [link("p", "b")], station)[0]
+    return [expect(at(linked)).toBe(["A@100/100", "B@200/300", "C@400/400"])]
+  ),
+
+  test("adds a day to a portion that leaves after midnight", () =>
+    val base = trip("b", mondays, [
+      st("A", null, 75600),
+      st("B", 100800, 100800)
+    ])
+    val portion = trip("p", tuesdays, [
+      st("B", 16080, 16080),
+      st("C", 27000, null)
+    ])
+    val linked = linkTrips([base, portion], [link("b", "p", "B", "B")], station)[0]
+    return [
+      expect(at(linked)).toBe(["A@75600/75600", "B@100800/102480", "C@113400/113400"])
+    ]
+  ),
+
+  test("runs on the arriving trip's day when the portion leaves after midnight", () =>
+    val base = trip("b", mondays, [
+      st("A", null, 75600),
+      st("B", 100800, 100800)
+    ])
+    val portion = trip("p", tuesdays, [
+      st("B", 16080, 16080),
+      st("C", 27000, null)
+    ])
+    val linked = linkTrips([base, portion], [link("b", "p", "B", "B")], station)[0]
+    return [
+      expect(runsOn(linked["service"], MONDAY, 1)).toBe(true),
+      expect(runsOn(linked["service"], TUESDAY, 2)).toBe(false)
+    ]
+  ),
+
+  test("runs only on the days both trips do", () =>
+    val portion = trip("p", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 200)
+    ])
+    val base = trip("b", mondays, [
+      st("B", 250, 300),
+      st("C", 400, null)
+    ])
+    val linked = linkTrips([portion, base], [link("p", "b", "B", "B")], station)[0]
+    return [
+      expect(runsOn(linked["service"], MONDAY, 1)).toBe(true),
+      expect(runsOn(linked["service"], TUESDAY, 2)).toBe(false)
+    ]
+  ),
+
+  test("makes a trip for each portion of a train that splits more than once", () =>
+    val base = trip("b", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 250),
+      st("C", 400, null)
+    ])
+    val first = trip("p1", everyDay, [
+      st("B", 260, 300),
+      st("D", 500, null)
+    ])
+    val second = trip("p2", everyDay, [
+      st("B", 260, 320),
+      st("E", 600, null)
+    ])
+    val linked = linkTrips(
+      [base, first, second],
+      [
+        link("b", "p1", "B", "B"),
+        link("b", "p2", "B", "B")
+      ],
+      station
+    )
+    return [
+      expect(linked.map(t => at(t))).toBe([
+        ["A@100/100", "B@200/300", "D@500/500"],
+        ["A@100/100", "B@200/320", "E@600/600"]
+      ])
+    ]
+  ),
+
+  test("ignores a link naming a trip the feed does not have", () =>
+    val portion = trip("p", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 200)
+    ])
+    return [
+      expect(ids(linkTrips([portion], [link("p", "missing", "B", "B")], station))).toBe(none)
+    ]
+  ),
+
+  test("ignores a link naming a stop neither trip calls at", () =>
+    val portion = trip("p", everyDay, [
+      st("A", null, 100),
+      st("B", 200, 200)
+    ])
+    val base = trip("b", everyDay, [
+      st("B", 250, 300),
+      st("C", 400, null)
+    ])
+    return [
+      expect(ids(linkTrips([portion, base], [link("p", "b", "Z", "Z")], station))).toBe(none)
+    ]
+  ),
+
+  test("keeps the route and headcode of the train boarded, and goes where the departing trip goes", () =>
+    val portion: Trip = {
+      ...trip("p", everyDay, [
+        st("A", null, 100),
+        st("B", 200, 200)
+      ]),
+      "routeId": "R1",
+      "shortName": "1A00",
+      "headsign": "B"
+    }
+    val base: Trip = {
+      ...trip("b", everyDay, [
+        st("B", 250, 300),
+        st("C", 400, null)
+      ]),
+      "routeId": "R2",
+      "shortName": "1B00",
+      "headsign": "C"
+    }
+    val linked = linkTrips([portion, base], [link("p", "b", "B", "B")], station)[0]
+    return [
+      expect(linked["routeId"]).toBe("R1"),
+      expect(linked["shortName"]).toBe("1A00"),
+      expect(linked["headsign"]).toBe("C")
+    ]
+  ),
+
+  test("names the shape the two trips' shapes make, and none where either has no shape", () =>
+    val portion: Trip = {
+      ...trip("p", everyDay, [
+        st("A", null, 100),
+        st("B", 200, 200)
+      ]),
+      "shapeId": "s1"
+    }
+    val base: Trip = {
+      ...trip("b", everyDay, [
+        st("B", 250, 300),
+        st("C", 400, null)
+      ]),
+      "shapeId": "s2"
+    }
+    val unshaped = trip("u", everyDay, [
+      st("B", 250, 300),
+      st("D", 400, null)
+    ])
+    val linked = linkTrips(
+      [portion, base, unshaped],
+      [
+        link("p", "b", "B", "B"),
+        link("p", "u", "B", "B")
+      ],
+      station
+    )
+    return [
+      expect(linked[0]["shapeId"]).toBe("s1_s2_B_B"),
+      expect(linked[1]["shapeId"]).toBeNull()
+    ]
+  ),
+
+  test("ignores a coupling that a day's shift cannot put in order", () =>
+    val base = trip("b", everyDay, [
+      st("A", null, 3600),
+      st("B", 108000, 108000)
+    ])
+    val portion = trip("p", everyDay, [
+      st("B", 7200, 7200),
+      st("C", 20000, null)
+    ])
+    return [
+      expect(ids(linkTrips([base, portion], [link("b", "p", "B", "B")], station))).toBe(none)
+    ]
+  )
+]))
+
+val point = (latitude: Float64, longitude: Float64): ShapePoint => {
+  "latitude": latitude,
+  "longitude": longitude
+}
+val stop = (id: StopID, latitude: Float64, longitude: Float64): Stop => {
+  "id": id,
+  "latitude": latitude,
+  "longitude": longitude,
+  "locationType": 0
+}
+val stops: StopIndex = { "B": stop("B", 51.1, -1.0), "BX": stop("BX", 51.1, -1.0001) }
+val shaped = (tripId: String, shapeId: String): Trip =>
+  { ...trip(tripId, everyDay, [st("A", null, 100)]), "shapeId": shapeId }
+
+run(suite("linkShapes", [
+  test("cuts the arriving shape at the coupling and joins the departing one on from there", () =>
+    val shapes: { String: ShapePoint[] } = {
+      "base": [
+        point(51.0, -1.0),
+        point(51.1, -1.0),
+        point(51.2, -1.0)
+      ],
+      "portion": [
+        point(51.1, -1.0),
+        point(51.1, -0.9)
+      ]
+    }
+    val linked = linkShapes(
+      [
+        shaped("b", "base"),
+        shaped("p", "portion")
+      ],
+      [link("b", "p", "B", "B")],
+      shapes,
+      stops
+    )
+    return [
+      expect(linked["base_portion_B_B"] ?? []).toBe([point(51.0, -1.0), point(51.1, -1.0), point(51.1, -0.9)])
+    ]
+  ),
+
+  test("makes a shape for each place the same two trains couple", () =>
+    // the portion leaves the base's line after B and meets it again at C
+    val shapes: { String: ShapePoint[] } = {
+      "base": [
+        point(51.0, -1.0),
+        point(51.1, -1.0),
+        point(51.2, -1.0),
+        point(51.25, -1.0)
+      ],
+      "portion": [
+        point(51.1, -1.0),
+        point(51.15, -0.9),
+        point(51.2, -1.0),
+        point(51.3, -1.0)
+      ]
+    }
+    val both: StopIndex = { ...stops, "C": stop("C", 51.2, -1.0) }
+    val linked = linkShapes(
+      [
+        shaped("b", "base"),
+        shaped("p", "portion"),
+        shaped("b2", "base"),
+        shaped("p2", "portion")
+      ],
+      [
+        link("b", "p", "B", "B"),
+        link("b2", "p2", "C", "C")
+      ],
+      shapes,
+      both
+    )
+    return [
+      expect((linked["base_portion_B_B"] ?? []).map(p => p["latitude"])).toBe([51.0, 51.1, 51.15, 51.2, 51.3]),
+      expect((linked["base_portion_C_C"] ?? []).map(p => p["latitude"])).toBe([51.0, 51.1, 51.2, 51.3])
+    ]
+  ),
+
+  test("starts the departing shape at its point nearest the coupling when the two do not meet exactly", () =>
+    val shapes: { String: ShapePoint[] } = {
+      "portion": [
+        point(51.0, -1.0),
+        point(51.1, -1.0)
+      ],
+      "base": [
+        point(51.2, -1.5),
+        point(51.1, -1.0001),
+        point(51.1, -0.9)
+      ]
+    }
+    val linked = linkShapes(
+      [
+        shaped("p", "portion"),
+        shaped("b", "base")
+      ],
+      [link("p", "b", "B", "BX")],
+      shapes,
+      stops
+    )
+    return [
+      expect(linked["portion_base_B_BX"] ?? []).toBe([
+        point(51.0, -1.0),
+        point(51.1, -1.0),
+        point(51.1, -1.0001),
+        point(51.1, -0.9)
+      ])
+    ]
+  ),
+
+  test("joins the shapes end to end when the link names no stop", () =>
+    val shapes: { String: ShapePoint[] } = {
+      "portion": [point(51.0, -1.0)],
+      "base": [point(51.2, -1.0)]
+    }
+    val linked = linkShapes(
+      [
+        shaped("p", "portion"),
+        shaped("b", "base")
+      ],
+      [link("p", "b")],
+      shapes,
+      stops
+    )
+    return [
+      expect(linked["portion_base"] ?? []).toBe([point(51.0, -1.0), point(51.2, -1.0)])
+    ]
+  ),
+
+  test("makes nothing for a coupling of a trip whose shape the feed does not have", () =>
+    val shapes: { String: ShapePoint[] } = { "portion": [point(51.0, -1.0)] }
+    val linked = linkShapes(
+      [
+        shaped("p", "portion"),
+        shaped("b", "missing")
+      ],
+      [link("p", "b", "B", "B")],
+      shapes,
+      stops
+    )
+    return [expect(linked["portion_missing_B_B"]).toBeNull()]
+  )
+]))

@@ -1,0 +1,69 @@
+// The days a trip runs on.
+//
+// Differs from the original: a ServiceCalendar is a tagged union of plain records rather than an
+// interface with two classes, so that it can be `frozen` and shared between threads. Each carries a
+// `key`, equal for calendars that run on the same days, which stands in for object identity.
+
+import { map, for } from "std/iter"
+import { entries } from "std/object"
+import { join } from "std/string"
+import { DateIndex, DateNumber, DayOfWeek } from "./gtfs"
+import { addDays } from "./date-util"
+
+export type Service = {
+  "kind": "service",
+  "key": String,
+  "startDate": DateNumber,
+  "endDate": DateNumber,
+  // indexed by DayOfWeek
+  "days": Boolean[],
+  "dates": DateIndex
+}
+
+// A trip made of two coupled trips runs on the days both of them do.
+export type LinkedService = { "kind": "linked", "key": String, "from": ServiceCalendar, "to": ServiceCalendar }
+
+export type ServiceCalendar = Service | LinkedService
+
+val serviceKey = (startDate: DateNumber, endDate: DateNumber, days: Boolean[], dates: DateIndex): String =>
+  val week = days.map(day => if day then "1" else "0").join("")
+  val exceptions = entries(dates).map(entry => "${entry[0]}=${entry[1]}").join(",")
+  return "${startDate}-${endDate}:${week}:${exceptions}"
+
+export val newService = (startDate: DateNumber, endDate: DateNumber, days: Boolean[], dates: DateIndex): Service =>
+  {
+    "kind": "service",
+    "key": serviceKey(startDate, endDate, days, dates),
+    "startDate": startDate,
+    "endDate": endDate,
+    "days": days,
+    "dates": dates
+  }
+
+export val newLinkedService = (from: ServiceCalendar, to: ServiceCalendar): LinkedService => {
+  "kind": "linked",
+  "key": "(${from["key"]}&${to["key"]})",
+  "from": from,
+  "to": to
+}
+
+export val runsOn = (service: ServiceCalendar, date: DateNumber, dow: DayOfWeek): Boolean =>
+  match service
+    is Service =>
+      service["dates"][date] ?? (service["startDate"] <= date && service["endDate"] >= date && service["days"][dow])
+    is LinkedService => runsOn(service["from"], date, dow) && runsOn(service["to"], date, dow)
+
+// The same days told a day earlier, so "runs on the day after" can be asked as "runs on"
+export val dayEarlier = (service: ServiceCalendar): ServiceCalendar =>
+  match service
+    is Service =>
+      val days = [0, 1, 2, 3, 4, 5, 6].map(day => service["days"][(day + 1) % 7])
+      var dates: DateIndex = {}
+      entries(service["dates"]).for(entry => dates[addDays(entry[0], -1)] = entry[1])
+      return newService(
+        addDays(service["startDate"], -1),
+        addDays(service["endDate"], -1),
+        days,
+        dates
+      )
+    is LinkedService => newLinkedService(dayEarlier(service["from"]), dayEarlier(service["to"]))
