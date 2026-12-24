@@ -3,9 +3,9 @@
 // Differs from the original: two stations sharing a stop_code are an Error value rather than a
 // throw, and `stations` is a map object.
 
-import { for, filter, map } from "std/iter"
+import { for, filter, findMap, flatten, map } from "std/iter"
 import { push, length } from "std/array"
-import { keys, values } from "std/object"
+import { entries, error, values } from "std/object"
 import { Interchange, Stop, StopID, StopIndex, StopTime, Transfer, Trip } from "./gtfs"
 import { GTFSFeed } from "./gtfs-loader"
 import { linkTrips } from "./linked-trips"
@@ -45,19 +45,20 @@ val resolveStation = (stops: StopIndex, stop: Stop, depth: Int32): Stop =>
 val stationCodes = (stops: StopIndex): { StopID: StopID } | Error =>
   var claimed: { StopID: StopID } = {}
   var stations: { StopID: StopID } = {}
-  var clash: String | Null = null
-  values(stops).for(stop =>
+  val clash = values(stops).findMap(stop =>
     val station = resolveStation(stops, stop, 0)
     val code = station["code"] ?? station["id"]
     val owner = claimed[code]
-    if clash == null && owner != null && owner != station["id"] then
-      clash = "Stops ${owner} and ${station["id"]} both have the stop_code ${code}, which identifies the station"
+    if owner != null && owner != station["id"] then
+      return error(
+        "Stops ${owner} and ${station["id"]} both have the stop_code ${code}, which identifies the station"
+      )
+
     claimed[code] = station["id"]
     stations[stop["id"]] = code
+    return null
   )
-  val message = clash
-  if message != null then return { "type": "error", "message": message }
-  return stations
+  return clash ?? stations
 
 val resolve = (stations: { StopID: StopID }, stops: StopIndex, feed: GTFSFeed): TimetableInput =>
   val station = (id: StopID): StopID => stations[id] ?? id
@@ -71,25 +72,25 @@ val resolve = (stations: { StopID: StopID }, stops: StopIndex, feed: GTFSFeed): 
       trips.push(trip)
       calls.push(tripCalls)
 
-  feed["trips"].for(trip => add(trip))
-  linkTrips(feed["trips"], feed["links"], station).for(trip => add(trip))
+  feed["trips"].for(add)
+  linkTrips(feed["trips"], feed["links"], station).for(add)
 
-  val transfers: Transfer[] = []
   var interchange: Interchange = {}
+  feed["interchange"].entries().for(([stop, time]) => interchange[station(stop)] = time)
 
-  keys(feed["interchange"]).for(stop =>
-    interchange[station(stop)] = feed["interchange"][stop] ?? 0
-  )
-
-  keys(feed["transfers"]).for(origin =>
-    (feed["transfers"][origin] ?? []).for(transfer =>
-      val from = station(transfer["origin"])
-      val to = station(transfer["destination"])
-      // moving between two platforms of one station is what interchange time is for
-      if from != to then
-        transfers.push({ ...transfer, "origin": from, "destination": to })
+  val transfers = values(feed["transfers"])
+    .flatten()
+    .map(transfer =>
+      {
+        ...transfer,
+        "origin": station(transfer["origin"]),
+        "destination": station(transfer["destination"])
+      }
     )
-  )
+    .filter(transfer =>
+      // moving between two platforms of one station is what interchange time is for
+      transfer["origin"] != transfer["destination"]
+    )
 
   return {
     "trips": trips,
@@ -110,6 +111,4 @@ val resolve = (stations: { StopID: StopID }, stops: StopIndex, feed: GTFSFeed): 
 // times, so the trips keep the stopping pattern the feed gave them, passing points and all.
 export val normalise = (feed: GTFSFeed): TimetableInput | Error =>
   val stations = stationCodes(feed["stops"])
-  return match stations
-    is Error => stations
-    else => resolve(stations, feed["stops"], feed)
+  return if stations is Error then stations else resolve(stations, feed["stops"], feed)
