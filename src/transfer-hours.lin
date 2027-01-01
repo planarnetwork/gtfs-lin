@@ -1,0 +1,63 @@
+// When a footpath can be set off on in a search of one date. Its hours are times of day and repeat
+// daily, so 24:10 is 00:10 on the clock. After midnight it is open only if it is open on the next
+// date too, and past 48:00 not at all.
+
+import { DateNumber, Time, Transfer } from "./gtfs"
+import { addDays, getDayOfWeek } from "./date-util"
+import { isTransferOpen } from "./service"
+
+// The set off time of a footpath that cannot be set off on
+export val NEVER: Time = 2147483647
+
+val DAY: Time = 86400
+
+// Open each day from `opens` to `closes`, both included, and for the last time at `last`
+export type TransferHours = { "opens": Time, "closes": Time, "last": Time }
+
+// The hours of a footpath open on the date searched, `nextDay` if it is open on the date after too.
+// Feeds write a footpath open all day as 00:01-23:59 or the like, so one open by 00:01 until 23:58
+// or later has no hours.
+export val hoursOf = (transfer: Transfer, nextDay: Boolean): TransferHours =>
+  val allDay = transfer["startTime"] <= 60 && transfer["endTime"] >= DAY - 120
+  val opens = if allDay then 0 else transfer["startTime"]
+  val closes = if allDay || transfer["endTime"] >= DAY then DAY - 1 else transfer["endTime"]
+
+  return {
+    "opens": opens,
+    "closes": closes,
+    "last": if nextDay then DAY + closes else closes
+  }
+
+// The hours of a footpath open on the date searched
+export val hoursOn = (transfer: Transfer, date: DateNumber): TransferHours =>
+  val next = addDays(date, 1)
+  return hoursOf(transfer, isTransferOpen(transfer, next, getDayOfWeek(next)))
+
+// Whether the hours keep anybody waiting during a day
+export val hasHours = (hours: TransferHours): Boolean =>
+  hours["opens"] > 0 || hours["closes"] < DAY - 1
+
+// When a passenger ready at the time sets off: the first moment from then that the footpath is open,
+// or NEVER
+export val setOffTime = (ready: Time, hours: TransferHours): Time =>
+  val clock = ready % DAY
+  val open = if clock > hours["closes"] then
+    ready - clock + DAY + hours["opens"]
+  else if clock < hours["opens"] then
+    ready - clock + hours["opens"]
+  else
+    ready
+
+  return if open <= hours["last"] then open else NEVER
+
+// The latest moment no later than the time that the footpath is open
+export val latestSetOffTime = (time: Time, hours: TransferHours): Time =>
+  val latest = if time < hours["last"] then time else hours["last"]
+  val clock = latest % DAY
+
+  return if clock > hours["closes"] then
+    latest - clock + hours["closes"]
+  else if clock < hours["opens"] then
+    latest - clock - DAY + hours["closes"]
+  else
+    latest

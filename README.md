@@ -19,7 +19,7 @@ project and run `scripts/packages.sh install`.
   "version": "0.1.0",
   "files": ["src"],
   "dependencies": {
-    "gtfs-lin": { "repo": "planarnetwork/gtfs-lin", "version": "0.4.0", "sha256": "<of gtfs-lin.tar.gz>" }
+    "gtfs-lin": { "repo": "planarnetwork/gtfs-lin", "version": "0.5.0", "sha256": "<of gtfs-lin.tar.gz>" }
   }
 }
 ```
@@ -81,6 +81,7 @@ a re-export is an indirect call that is not inlined, which matters in a loop.
 | `src/zip-reader` | `readZip`, `ZipEntry` |
 | `src/source` | `GTFSSource`, `toBytes`, `sizeOf` |
 | `src/service` | `Service`, `LinkedService`, `ServiceCalendar`, `newService`, `runsOn`, `dayEarlier`, `isDated`, `isTransferOpen` |
+| `src/transfer-hours` | `hoursOn`, `hoursOf`, `setOffTime`, `latestSetOffTime`, `hasHours`, `TransferHours`, `NEVER` |
 | `src/date-util` | `getDateNumber`, `daysBetween`, `addDays`, `getDayOfWeek` |
 | `src/time-parser` | `getTime` |
 | `src/transfer-mode` | `transferModes` |
@@ -101,6 +102,12 @@ import { getDayOfWeek } from "../lin_modules/gtfs-lin/src/date-util"
 
 val open = transfers.filter(transfer => isTransferOpen(transfer, 20270116, getDayOfWeek(20270116)))
 ```
+
+Of the footpaths open on the date searched, `hoursOn` gives the hours and `setOffTime` when a
+passenger ready at a time sets off. A passenger there while it is closed waits for it to next open,
+that day or the next. The hours repeat daily, so 24:10 is read as 00:10. After midnight the footpath
+must be open on the next date too, and is otherwise shut from 24:00, and past 48:00 every footpath
+is. One open by 00:01 until 23:58 or later has no hours.
 
 ## Differences from the original
 

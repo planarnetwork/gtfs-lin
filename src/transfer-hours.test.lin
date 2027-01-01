@@ -1,0 +1,80 @@
+import { expect, toBe, test, suite, run } from "std/test"
+import { Time, Transfer } from "./gtfs"
+import { NEVER, hasHours, hoursOf, hoursOn, latestSetOffTime, setOffTime } from "./transfer-hours"
+
+val hour = (h: Int32, m: Int32 = 0): Time => h * 3600 + m * 60
+
+val footpath = (from: Time, until: Time): Transfer =>
+  {
+    "origin": "A",
+    "destination": "B",
+    "duration": 600,
+    "startTime": from,
+    "endTime": until
+  }
+
+val setOff = (ready: Time, transfer: Transfer, nextDay: Boolean = true): Time =>
+  setOffTime(ready, hoursOf(transfer, nextDay))
+
+val latest = (time: Time, transfer: Transfer, nextDay: Boolean = true): Time =>
+  latestSetOffTime(time, hoursOf(transfer, nextDay))
+
+val morning = footpath(hour(6), hour(7))
+val allDay = footpath(hour(0, 1), hour(23, 59))
+
+run(suite("transfer hours", [
+  test("sets off when ready from the opening to the closing inclusive", () =>
+    [
+      expect(setOff(hour(6), morning)).toBe(hour(6)),
+      expect(setOff(hour(7), morning)).toBe(hour(7)),
+      expect(setOff(hour(30, 10), morning)).toBe(hour(30, 10))
+    ]
+  ),
+
+  test("waits for the next opening, that day or the next", () =>
+    [
+      expect(setOff(hour(5), morning)).toBe(hour(6)),
+      expect(setOff(hour(7, 1), morning)).toBe(hour(30)),
+      expect(setOff(hour(23, 30), morning)).toBe(hour(30)),
+      expect(setOff(hour(24, 30), morning)).toBe(hour(30)),
+      expect(setOff(hour(31, 1), morning)).toBe(NEVER)
+    ]
+  ),
+
+  test("shuts at midnight a footpath not open on the next date", () =>
+    [
+      expect(setOff(hour(23, 59), allDay, false)).toBe(hour(23, 59)),
+      expect(setOff(hour(24), allDay, false)).toBe(NEVER),
+      expect(setOff(hour(8), morning, false)).toBe(NEVER)
+    ]
+  ),
+
+  test("has no hours for a footpath open all day but for a minute or two", () =>
+    [
+      expect(setOff(hour(24), allDay)).toBe(hour(24)),
+      expect(setOff(hour(48), allDay)).toBe(NEVER),
+      expect(setOff(hour(24), footpath(hour(0, 2), hour(23, 59)))).toBe(hour(24, 2)),
+      expect(hasHours(hoursOf(allDay, true))).toBe(false),
+      expect(hasHours(hoursOf(morning, true))).toBe(true)
+    ]
+  ),
+
+  test("works back to the latest moment it is open", () =>
+    [
+      expect(latest(hour(6, 30), morning)).toBe(hour(6, 30)),
+      expect(latest(hour(9), morning)).toBe(hour(7)),
+      expect(latest(hour(29), morning)).toBe(hour(7)),
+      expect(latest(hour(40), morning)).toBe(hour(31)),
+      expect(latest(hour(24, 10), allDay, false)).toBe(hour(24) - 1)
+    ]
+  ),
+
+  // 12 September 2026 is a Saturday
+  test("asks whether the footpath is open on the date after", () =>
+    val saturdays: Transfer = { ...allDay, "days": [false, false, false, false, false, false, true] }
+    return [
+      expect(hoursOn(saturdays, 20260912)["last"]).toBe(hour(24) - 1),
+      expect(hoursOn(allDay, 20260912)["last"]).toBe(hour(48) - 1)
+    ]
+  )
+]))
