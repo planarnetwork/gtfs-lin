@@ -1,4 +1,4 @@
-// The days a trip runs on.
+// The days a trip runs on, and a transfer is open.
 //
 // Differs from the original: one record stands for both of its classes, as the list of calendars
 // that must all run, which keeps it plain data that can be `frozen` and shared between threads. Its
@@ -7,7 +7,7 @@
 import { map, every, concat } from "std/iter"
 import { entries, fromEntries } from "std/object"
 import { join } from "std/string"
-import { DateIndex, DateNumber, DayOfWeek } from "./gtfs"
+import { DateIndex, DateNumber, DayOfWeek, Transfer } from "./gtfs"
 import { addDays } from "./date-util"
 
 // One line of calendar.txt with its exceptions
@@ -49,6 +49,18 @@ val patternRunsOn = (pattern: CalendarPattern, date: DateNumber, dow: DayOfWeek)
 
 export val runsOn = (service: ServiceCalendar, date: DateNumber, dow: DayOfWeek): Boolean =>
   service["patterns"].every(pattern => patternRunsOn(pattern, date, dow))
+
+// Whether a transfer has a first date, a last date or days of the week. One without is open on every
+// date.
+export val isDated = (transfer: Transfer): Boolean =>
+  transfer["startDate"] != null || transfer["endDate"] != null || transfer["days"] != null
+
+// Whether a transfer is open on the date, whatever hours it is open.
+export val isTransferOpen = (transfer: Transfer, date: DateNumber, dow: DayOfWeek): Boolean =>
+  val startDate = transfer["startDate"]
+  val endDate = transfer["endDate"]
+  val days = transfer["days"]
+  return (startDate == null || startDate <= date) && (endDate == null || endDate >= date) && (days == null || days[dow])
 
 val patternDayEarlier = (pattern: CalendarPattern): CalendarPattern => {
   "startDate": addDays(pattern["startDate"], -1),

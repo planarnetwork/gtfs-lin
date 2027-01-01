@@ -1,13 +1,13 @@
-import { suite, test, run, expect, toBe, toBeNull } from "std/test"
-import { for, map } from "std/iter"
+import { suite, test, run, expect, toBe, toBeNull, toSatisfy } from "std/test"
+import { find, for, map } from "std/iter"
 import { length, sortBy } from "std/array"
 import { keys } from "std/object"
-import { newFeedBuilder, add, build, FeedBuilder } from "./feed-builder"
+import { newFeedBuilder, add, addFields, build, FeedBuilder } from "./feed-builder"
 import { EntityType } from "./entity-type"
 import { Row } from "./csv-parser"
 import { GTFSFeed } from "./gtfs-loader"
-import { NO_END_TIME } from "./gtfs"
-import { runsOn } from "./service"
+import { NO_END_TIME, Transfer } from "./gtfs"
+import { isDated, runsOn } from "./service"
 import { normalise } from "./normalise"
 
 type Added = [EntityType, Row]
@@ -78,6 +78,20 @@ val footpath = (from: String, to: String, time: String): Added =>
       "min_transfer_time": time
     }
   ]
+
+// a footpath with the given columns as well
+val dated = (columns: { String: String }): Added =>
+  [
+    "transfer",
+    {
+      "from_stop_id": "A",
+      "to_stop_id": "B",
+      "min_transfer_time": "300",
+      ...columns
+    }
+  ]
+
+val firstTransfer = (rows: Added[]): Transfer | Null => (feedOf(rows)["transfers"]["A"] ?? []).find(_ => true)
 
 val message = (rows: Added[]): String =>
   val feed = build(builderOf(rows))
@@ -210,6 +224,78 @@ val s = suite("FeedBuilder", [
     return [
       expect(transfers.map(t => t["startTime"])).toBe([21600]),
       expect(transfers.map(t => t["endTime"])).toBe([79200])
+    ]
+  ),
+
+  test("reads the dates a transfer is open, in either format", () =>
+    val dashed = firstTransfer([dated({ "start_date": "2025-01-06", "end_date": "2025-12-31" })])
+    val plain = firstTransfer([dated({ "start_date": "20250106", "end_date": "20251231" })])
+    return [
+      expect([dashed["startDate"] ?? 0, dashed["endDate"] ?? 0]).toBe([20250106, 20251231]),
+      expect(plain).toBe(dashed)
+    ]
+  ),
+
+  test("gives a transfer with no dates or days no limit", () =>
+    val absent = firstTransfer([footpath("A", "B", "300")])
+    val empty = firstTransfer([
+      dated({
+        "start_date": "",
+        "end_date": "",
+        "monday": "",
+        "sunday": ""
+      })
+    ])
+    return [
+      expect(absent).toSatisfy(t => t != null && !isDated(t)),
+      expect(empty).toBe(absent)
+    ]
+  ),
+
+  test("reads the days a transfer is open, Sunday first, an empty one as closed", () =>
+    val transfer = firstTransfer([dated({ "monday": "1", "saturday": "0", "sunday": "1" })])
+    return [
+      expect(transfer["days"]).toBe([true, true, false, false, false, false, false])
+    ]
+  ),
+
+  test("keeps every row between two stops with its own dates", () =>
+    val feed = feedOf([
+      dated({ "end_date": "20250131" }),
+      dated({ "start_date": "20250201" })
+    ])
+    return [
+      expect(
+        (feed["transfers"]["A"] ?? []).map(t => [t["startDate"] ?? 0, t["endDate"] ?? 0])
+      ).toBe([
+        [0, 20250131],
+        [20250201, 0]
+      ])
+    ]
+  ),
+
+  test("refuses a transfer date it cannot read", () =>
+    [
+      expect(message([dated({ "start_date": "06/01/2025" })])).toBe("Unable to read the date: 06/01/2025"),
+      expect(message([dated({ "end_date": "2025-1-6" })])).toBe("Unable to read the date: 2025-1-6")
+    ]
+  ),
+
+  test("takes a transfer row without the date columns", () =>
+    val builder = newFeedBuilder()
+    addFields(builder, "transfer", [
+      "A",
+      "B",
+      "",
+      "",
+      "2",
+      "300",
+      "",
+      "",
+      ""
+    ])
+    return [
+      expect((builder["transfers"]["A"] ?? []).map(t => isDated(t))).toBe([false])
     ]
   ),
 

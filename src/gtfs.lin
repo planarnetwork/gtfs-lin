@@ -31,8 +31,10 @@ export type StopTime = {
 // The end time of a transfer with no time window: later than any time a feed can express.
 export val NO_END_TIME: Time = 2147483647
 
-// A walk between two stops, available between the given times.
-export type Transfer = { "origin": StopID, "destination": StopID, "duration": Duration, "startTime": Time, "endTime": Time, "mode": String | Null }
+// A walk between two stops, available between the given times of day and, where it is limited, on
+// the dates from startDate to endDate and the days of the week in days, indexed by DayOfWeek. Null is
+// no limit. isTransferOpen says whether a transfer is open on a date.
+export type Transfer = { "origin": StopID, "destination": StopID, "duration": Duration, "startTime": Time, "endTime": Time, "mode": String | Null, "startDate": DateNumber | Null, "endDate": DateNumber | Null, "days": Boolean[] | Null }
 
 // GTFS trip_id
 export type TripID = String

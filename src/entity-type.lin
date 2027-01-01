@@ -64,7 +64,16 @@ export val COLUMNS: { EntityType: String[] } = {
     "min_transfer_time",
     "mode",
     "start_time",
-    "end_time"
+    "end_time",
+    "start_date",
+    "end_date",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday"
   ],
   "feed_info": ["feed_start_date", "feed_end_date", "feed_version"],
   "stop": [
