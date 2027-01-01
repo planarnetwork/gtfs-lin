@@ -19,7 +19,7 @@ project and run `scripts/packages.sh install`.
   "version": "0.1.0",
   "files": ["src"],
   "dependencies": {
-    "gtfs-lin": { "repo": "planarnetwork/gtfs-lin", "version": "0.3.0", "sha256": "<of gtfs-lin.tar.gz>" }
+    "gtfs-lin": { "repo": "planarnetwork/gtfs-lin", "version": "0.4.0", "sha256": "<of gtfs-lin.tar.gz>" }
   }
 }
 ```
@@ -80,12 +80,27 @@ a re-export is an indirect call that is not inlined, which matters in a loop.
 | `src/csv-parser` | `newCSVParser`, `newFieldParser`, `write`, `end` |
 | `src/zip-reader` | `readZip`, `ZipEntry` |
 | `src/source` | `GTFSSource`, `toBytes`, `sizeOf` |
-| `src/service` | `Service`, `LinkedService`, `ServiceCalendar`, `newService`, `runsOn`, `dayEarlier` |
+| `src/service` | `Service`, `LinkedService`, `ServiceCalendar`, `newService`, `runsOn`, `dayEarlier`, `isDated`, `isTransferOpen` |
 | `src/date-util` | `getDateNumber`, `daysBetween`, `addDays`, `getDayOfWeek` |
 | `src/time-parser` | `getTime` |
 | `src/transfer-mode` | `transferModes` |
 | `src/linked-trips` | `linkTrips`, `linkShapes`, `coupledTripIds` |
 | `src/normalise` | `normalise`, `isCall`, `TimetableInput` |
+
+## Transfers with dates
+
+A footpath in `transfers.txt` may be limited by `start_date`, `end_date` and `monday` to `sunday`
+columns. They are read into `startDate`, `endDate` and `days` of its `Transfer`, each null where the
+row gives none; dates are written `YYYYMMDD` or `YYYY-MM-DD`, and where a row gives some of the seven
+days an empty one is closed. There may be several rows between two stops, each with its own dates,
+days and hours. A journey planner asks `isTransferOpen`:
+
+```lin
+import { isTransferOpen } from "../lin_modules/gtfs-lin/src/service"
+import { getDayOfWeek } from "../lin_modules/gtfs-lin/src/date-util"
+
+val open = transfers.filter(transfer => isTransferOpen(transfer, 20270116, getDayOfWeek(20270116)))
+```
 
 ## Differences from the original
 

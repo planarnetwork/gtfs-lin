@@ -5,7 +5,7 @@
 
 import { map } from "std/iter"
 import { Duration as Duration0, DayOfWeek as DayOfWeek0, StopID as StopID0, Time as Time0, StopTime as StopTime0, Transfer as Transfer0, TripID as TripID0, ServiceID as ServiceID0, RouteID as RouteID0, ShapeID as ShapeID0, Trip as Trip0, TripLink as TripLink0, DateNumber as DateNumber0, DateIndex as DateIndex0, Calendar as Calendar0, CalendarIndex as CalendarIndex0, Stop as Stop0, StopIndex as StopIndex0, AgencyID as AgencyID0, AreaID as AreaID0, Route as Route0, RouteIndex as RouteIndex0, Agency as Agency0, AgencyIndex as AgencyIndex0, Area as Area0, AreaIndex as AreaIndex0, ShapePoint as ShapePoint0, ShapeIndex as ShapeIndex0, Interchange as Interchange0, TransfersByOrigin as TransfersByOrigin0, NO_END_TIME as NO_END_TIME0 } from "./gtfs"
-import { Service as Service0, LinkedService as LinkedService0, ServiceCalendar as ServiceCalendar0, newService as newService0, newLinkedService as newLinkedService0, runsOn as runsOn0, dayEarlier as dayEarlier0 } from "./service"
+import { Service as Service0, LinkedService as LinkedService0, ServiceCalendar as ServiceCalendar0, newService as newService0, newLinkedService as newLinkedService0, runsOn as runsOn0, dayEarlier as dayEarlier0, isDated as isDated0, isTransferOpen as isTransferOpen0 } from "./service"
 import { getDateNumber as getDateNumber0, daysBetween as daysBetween0, addDays as addDays0, getDayOfWeek as getDayOfWeek0 } from "./date-util"
 import { getTime as getTime0 } from "./time-parser"
 import { transferModes as transferModes0 } from "./transfer-mode"
@@ -63,6 +63,8 @@ export val newService = newService0
 export val newLinkedService = newLinkedService0
 export val runsOn = runsOn0
 export val dayEarlier = dayEarlier0
+export val isDated = isDated0
+export val isTransferOpen = isTransferOpen0
 export val getDateNumber = getDateNumber0
 export val daysBetween = daysBetween0
 export val addDays = addDays0

@@ -9,10 +9,10 @@
 // original, is -1 for a route's type, 0 for a location type, and a calendar date that no day falls
 // within. A trip naming an unknown service runs on no day rather than having no calendar.
 
-import { for, range, map } from "std/iter"
-import { push, sortBy } from "std/array"
+import { every, for, range, map } from "std/iter"
+import { at, length, push, sortBy } from "std/array"
 import { entries, error, mapValues, merge } from "std/object"
-import { trim } from "std/string"
+import { join, lengthBytes, split, trim } from "std/string"
 import { tryParseFloat64, tryParseInt32, toInt32 } from "std/number"
 import { getTime } from "./time-parser"
 import { newService, ServiceCalendar } from "./service"
@@ -20,7 +20,7 @@ import { linkShapes } from "./linked-trips"
 import { COLUMNS, EntityType } from "./entity-type"
 import { Row } from "./csv-parser"
 import { GTFSFeed, FeedInfo } from "./gtfs-loader"
-import { AgencyIndex, Area, AreaIndex, CalendarIndex, DateIndex, Interchange, NO_END_TIME, RouteIndex, ShapeIndex, ShapePoint, StopIndex, StopTime, Time, TransfersByOrigin, Trip, TripLink } from "./gtfs"
+import { AgencyIndex, Area, AreaIndex, CalendarIndex, DateIndex, DateNumber, Interchange, NO_END_TIME, RouteIndex, ShapeIndex, ShapePoint, StopIndex, StopTime, Time, TransfersByOrigin, Trip, TripLink } from "./gtfs"
 
 type SequencedPoint = { "sequence": Float64, "point": ShapePoint }
 
@@ -156,6 +156,22 @@ val addLink = (builder: FeedBuilder, row: String[]): Null =>
       "toStop": internOptional(builder, row[1])
     })
 
+// A date written YYYYMMDD or YYYY-MM-DD, null where the field is empty
+val date = (builder: FeedBuilder, value: String): DateNumber | Null =>
+  if value == "" then return null
+  val parts = value.split("-")
+  val dashed = length(parts) == 3 && lengthBytes(parts[1]) == 2 && lengthBytes(parts[2]) == 2
+  val digits = if dashed then parts.join("") else value
+  val number = tryParseInt32(digits)
+  if number != null && lengthBytes(digits) == 8 then return number
+  fail(builder, "Unable to read the date: ${value}")
+
+// The days a transfer row is open, indexed by DayOfWeek, or null where it gives none of the seven.
+// As in calendar.txt, a day is open only where its field is 1.
+val transferDays = (row: String[]): Boolean[] | Null =>
+  val week = [17, 11, 12, 13, 14, 15, 16].map(column => row.at(column) ?? "")
+  return if week.every(day => day == "") then null else week.map(day => day == "1")
+
 // A footpath from a stop back to itself is not a walk between places, it is how long changing
 // vehicles there takes.
 val addFootpath = (builder: FeedBuilder, row: String[], duration: Int32, startTime: Time, endTime: Time): Null =>
@@ -172,7 +188,10 @@ val addFootpath = (builder: FeedBuilder, row: String[], duration: Int32, startTi
       "duration": duration,
       "startTime": startTime,
       "endTime": endTime,
-      "mode": internOptional(builder, row[6])
+      "mode": internOptional(builder, row[6]),
+      "startDate": date(builder, row.at(9) ?? ""),
+      "endDate": date(builder, row.at(10) ?? ""),
+      "days": transferDays(row)
     })
 
 // A transfer's minimum time in seconds. A feed that says something unreadable is told so, rather

@@ -1,6 +1,6 @@
 import { expect, toBe, test, suite, run } from "std/test"
-import { Service, newService, newLinkedService, runsOn, dayEarlier } from "./service"
-import { DayOfWeek } from "./gtfs"
+import { Service, newService, newLinkedService, runsOn, dayEarlier, isDated, isTransferOpen } from "./service"
+import { DateNumber, DayOfWeek, NO_END_TIME, Transfer } from "./gtfs"
 
 val allDays = [
   true,
@@ -114,6 +114,56 @@ run(suite("LinkedService", [
     return [
       expect(runsOn(service, MONDAY, 1)).toBe(true),
       expect(runsOn(service, TUESDAY, 2)).toBe(false)
+    ]
+  )
+]))
+
+val link = (startDate: DateNumber | Null, endDate: DateNumber | Null, days: Boolean[] | Null): Transfer =>
+  {
+    "origin": "A",
+    "destination": "B",
+    "duration": 60,
+    "startTime": 0,
+    "endTime": NO_END_TIME,
+    "mode": null,
+    "startDate": startDate,
+    "endDate": endDate,
+    "days": days
+  }
+
+run(suite("isTransferOpen", [
+  test("is open on every date with no limit", () =>
+    val transfer = link(null, null, null)
+    return [
+      expect(isDated(transfer)).toBe(false),
+      expect(isTransferOpen(transfer, MONDAY, 1)).toBe(true)
+    ]
+  ),
+
+  test("is closed before the first date and open on it", () =>
+    val transfer = link(TUESDAY, null, null)
+    return [
+      expect(isDated(transfer)).toBe(true),
+      expect(isTransferOpen(transfer, MONDAY, 1)).toBe(false),
+      expect(isTransferOpen(transfer, TUESDAY, 2)).toBe(true)
+    ]
+  ),
+
+  test("is open on the last date and closed after it", () =>
+    val transfer = link(null, MONDAY, null)
+    return [
+      expect(isDated(transfer)).toBe(true),
+      expect(isTransferOpen(transfer, MONDAY, 1)).toBe(true),
+      expect(isTransferOpen(transfer, TUESDAY, 2)).toBe(false)
+    ]
+  ),
+
+  test("is open on its days of the week", () =>
+    val transfer = link(null, null, onlyOn(6))
+    return [
+      expect(isDated(transfer)).toBe(true),
+      expect(isTransferOpen(transfer, 20180106, 6)).toBe(true),
+      expect(isTransferOpen(transfer, MONDAY, 1)).toBe(false)
     ]
   )
 ]))
